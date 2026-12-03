@@ -40,10 +40,63 @@ it). This is not a full ipstack memory/CPU bound or production abuse defense.
   Script warns default NDK path is missing; host compilation/tests succeed.
 - Logs: manager scratch `phone-exit-targeted.log` and `phone-exit-full.log`.
 
+## Android controls and demo packaging (this checkpoint)
+
+- `PhoneExitConfig.kt` is the only writer of the two JSON fields. It resolves the npub
+  through native `resolveNpub` (pure computation: npub → fd address) and accepts the pin
+  only for a well-formed `fd00::/8` IPv6 address. Error, missing address, a non-fd
+  address (e.g. a public server typed as a buyer), or a malformed stored preference
+  serialises `"phone_exit_enabled": false` with a null peer — the shim stays inert.
+  Fail-closed on the wire; unit-tested.
+- Settings gets an "Experimental phone exit" card: buyer-npub field, "Save pin", enable
+  switch. OFF by default. Controls apply on their own (not via the general Save) and
+  stop a live session first, so no old pin survives until the next connect. Saving a
+  pin always leaves the demo OFF and needs an explicit re-enable.
+- Demo build is install-coexistent: applicationId `org.fips.android.phoneexitdemo`,
+  own label, own FileProvider authority (`${applicationId}.fileprovider`). Upstream
+  in-app updates are disabled in code (`Updater.DEMO_BUILD` checked before any network
+  use; `MainActivity` returns before starting the check), so no upstream release APK
+  can replace this build.
+- Native libraries rebuilt from this tree for arm64-v8a and x86_64; armeabi-v7a dropped
+  from the debug ABI filter so the APK carries no ABI without a library.
+
+## Verification
+
+Host Rust re-run in this tree (code unchanged by this checkpoint):
+
+- `cargo test --manifest-path shim/Cargo.toml phone_exit -- --test-threads=1`:
+  **7 passed, 0 failed** (real UDP loopback echo through the protected Forwarder,
+  reply encapsulation, disabled/missing/wrong peer, flow budget, idempotent shutdown,
+  engine same-config rebind / revoke-by-config-rebuild / stop).
+- Full host suite from the prior checkpoint: **146 passed, 1 failed, 3 ignored**;
+  the existing `exit::tests::fips_carries_ipv4_in_ipv6_between_nodes` (`src/exit.rs:1395`)
+  failure is untouched and unsuppressed.
+
+Android build, this checkpoint:
+
+- `./build-native.sh arm64-v8a` then `./build-native.sh x86_64`
+  (`FIPS_NDK_HOME=~/android-sdk/ndk/26.1.10909125`): release `libfips_android.so` for
+  both targets.
+- `./build-apk.sh` (Gradle 8.7, JDK 17, compileSdk 34): **BUILD SUCCESSFUL**.
+- `testDebugUnitTest` — `TEST-org.fips.android.PhoneExitConfigTest.xml`:
+  `tests="5" skipped="0" failures="0" errors="0"`.
+- APK `android/app/build/outputs/apk/debug/app-debug.apk`, sha256
+  `fa47c01cd06d841a3b6ee715a09c540ec8427f4f71455e9c6780ba919d7791e0`:
+  `aapt2 dump badging` → `package: name='org.fips.android.phoneexitdemo'
+  versionCode='43' versionName='0.17.0-phoneexit-demo.1'`,
+  `application-label:'FIPS Phone Exit Demo'`. Contains exactly
+  `lib/arm64-v8a/libfips_android.so` and `lib/x86_64/libfips_android.so`.
+- Packaged arm64 `.so` exports 28 `Java_org_fips…` JNI symbols and carries the
+  phone-exit code path. Packaged hash equals the AGP-stripped intermediate
+  (`6d3a930d…`); it differs from the jniLibs input only because AGP strips debug
+  symbols in debug builds.
+- Logs: `/home/c08r4d0r/.tmp/phone-exit-native-build.log`, `phone-exit-x86-build.log`,
+  `phone-exit-apk-build.log`, `phone-exit-android-checkpoint-tests.log`.
+
 ## Remaining gates
 
 Full encrypted two-node forwarding integration is not demonstrated while the
 baseline mesh test remains red. The UDP test exercises server admission/Forwarder,
-not an encrypted mesh transport. No Android ABI build, APK, UI toggle/pin field,
-emulator/device test, or on-device protect verification yet. No payments,
+not an encrypted mesh transport. No emulator/device install test, no on-device protect
+verification, and no real buyer traffic through this APK yet. No payments,
 discovery, keyless hotspot, public service safety, or production readiness claims.
