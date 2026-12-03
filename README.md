@@ -1,89 +1,28 @@
-# fips2go
+# FIPS phone exit
 
-[FIPS](https://github.com/jmcorgan/fips) on Android: your phone becomes a
-node of the fips mesh. The apps you choose reach the mesh, by `.fips` names,
-and keep their normal internet; every other app is left alone.
+Public collaboration space for investigating a phone serving authenticated FIPS mesh peers as an internet exit.
 
-| Overview | Settings | Diagnostics | Mesh apps |
-|---|---|---|---|
-| ![Overview: connected to the mesh](docs/screenshots/overview.png) | ![Settings](docs/screenshots/settings.png) | ![Diagnostics](docs/screenshots/diagnostics.png) | ![Per-app split tunnel](docs/screenshots/app-picker.png) |
+**Status: scoping; no working phone-exit prototype or hardware acceptance result is claimed.**
 
-## Install
+## Proposed scope
 
-From [GitHub Releases](https://github.com/fr34aky/fips2go/releases/latest)
-or [Zapstore](https://zapstore.dev). For a first install take the
-`universal` APK, which installs on any phone; updates then fetch the smaller
-one for your phone by themselves. Android 8 or later.
+Reuse native FIPS/fips-exit components where possible; do not duplicate their buyer or dataplane. Investigate Android forwarding privileges, VPN/TUN ownership, upstream routing, DNS, IPv4/IPv6, battery/thermal limits, and lifecycle/background restrictions. Rooted-device experiments and stock-Android support must be labelled separately.
 
-The app updates itself (Diagnostics → *Check for updates*). Release signing
-certificate, SHA-256:
-`aa905e32bd0058874d252990abba26c78ddd8fca018195ebd1cd232a99a7a8e1`
+This is separate from transparent, keyless hotspot tethering. Peers here have authenticated mesh identities.
 
-A fresh install connects with no setup.
+## Collaboration
 
-## What it does
+fr34aky is invited to co-maintain this work; invitation does not imply acceptance or agreement with the proposal. Please propose scope and interface changes through issues and draft pull requests against `main`. Upstream changes require agreement from the respective upstream maintainers.
 
-- **Per-app tunnel:** you pick the apps that reach the mesh; they keep normal
-  internet too.
-- **`.fips` names** resolve in those apps, with nothing to configure.
-- **Mesh names:** your own address book, `home.fips` instead of an npub.
-- **Public domain names over fips:** a site bound to a mesh node is reached
-  over the mesh by its ordinary name, verified, and keeps resolving with no
-  internet once verified.
-- **Exit nodes:** your mesh apps' internet traffic can leave through a fips
-  node you trust, like a VPN server. You can find exits on Nostr, including
-  paid ones, and buy access from your own wallet. An exit can also publish
-  services from its LAN to your phone.
-- **Inbound firewall,** closed by default.
-- **Identity** sealed by the Android Keystore, with backup and restore.
-- **Stays connected** across Wi-Fi and cellular, with three bootstrap peers,
-  LAN discovery, auto-join of open `!FIPS` Wi-Fi, and optionally Bluetooth
-  (Android 10+).
-- **Diagnostics:** peers, relays, ping and resolve by npub, logs.
+## Proposed first acceptance gate
 
-All of it in full: [docs/features.md](docs/features.md).
+One phone, one authenticated mesh client, a controlled upstream and a test-only mint. Record device/Android versions, privilege model, source commits and artifact hashes. Demonstrate customer traffic through the selected phone exit, settlement before paid access, entitlement/delivery cutoff, restart/replay safety and battery/lifecycle observations. Unit tests are not a substitute for this device test.
 
-## Works with
+## Related work
 
-None of these is needed: the app joins the public mesh on its own.
+- Native exit: https://github.com/fr34aky/fips-exit
+- Phone client: https://github.com/fr34aky/fips2go
+- TollGate integration draft: https://github.com/OpenTollGate/tollgate-module-basic-go/pull/1284
+- Existing planning publication (not this prototype): https://github.com/felixfelix-bot/tollgate-phone-gate
 
-| Project | What it gives the phone |
-|---|---|
-| [fips-ui](https://github.com/fr34aky/fips-ui) | A dashboard for a fips node you run. The phone can sync its Mesh names from it, and open it over the mesh. |
-| [fips-pub-domains](https://github.com/fr34aky/fips-pub-domains) | Public domain names over fips. Built into the app; a site runs its server. |
-| [fips-exit](https://github.com/fr34aky/fips-exit) | Exit nodes, free or paid. |
-| [`exit-node/`](exit-node/README.md) | An exit node as a Docker container, in this repository. |
-
-How they fit together: [docs/ecosystem.md](docs/ecosystem.md).
-
-## Build
-
-Rust 1.94.1, NDK r27c (its path in `android-env.sh`), JDK 17, Gradle 8.7,
-and the Android SDK 34 (its path in `android/local.properties`).
-
-```bash
-./build-native.sh                 # the Rust shim, all ABIs
-cd android && gradle assembleDebug
-```
-
-Details, single-ABI builds and the emulator:
-[docs/building.md](docs/building.md). Releases:
-[RELEASING.md](RELEASING.md).
-
-## More
-
-- [How it works](docs/how-it-works.md): the tunnel, DNS, exits, the code
-  layout.
-- [What is verified, and caveats](docs/status.md).
-- [Security review](SECURITY-REVIEW.md): trust boundaries and deliberate
-  choices.
-- Behind build features, not in releases: an
-  [in-app wallet](docs/wallet.md) and
-  [paying an exit by channel](docs/channels.md).
-
-## License
-
-MIT (see `LICENSE`). Binary releases bundle
-[fips](https://github.com/jmcorgan/fips) (MIT, © Johnathan Corgan) and other
-crates and libraries, whose notices ship with each release:
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+No implementation or delivery date is promised until the minimal prototype is jointly scoped.
