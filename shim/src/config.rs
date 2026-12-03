@@ -17,6 +17,12 @@ pub struct ShimConfig {
     /// unaffected either way.
     #[serde(default)]
     pub exit_node: Option<String>,
+    /// Experimental single-peer phone exit; absent is disabled.
+    #[serde(default)]
+    pub phone_exit_enabled: bool,
+    /// Pinned authenticated peer's fd00::/8 mesh address (not an underlay IP).
+    #[serde(default)]
+    pub phone_exit_peer: Option<std::net::Ipv6Addr>,
     /// Upstream resolvers for non-`.fips` DNS (host:port). All device DNS is
     /// routed to us while the VPN is up, so these carry the normal traffic.
     #[serde(default = "default_dns_upstreams")]
@@ -633,6 +639,9 @@ mod tests {
 
     #[test]
     fn identity_roundtrip() {
+        let defaults = ShimConfig::from_json(r#"{"nsec":""}"#).unwrap();
+        assert!(!defaults.phone_exit_enabled);
+        assert!(defaults.phone_exit_peer.is_none());
         let generated = derive_identity("").unwrap();
         let rederived = derive_identity(&generated.nsec).unwrap();
         assert_eq!(generated.npub, rederived.npub);

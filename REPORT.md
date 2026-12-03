@@ -1,22 +1,49 @@
-# Experimental phone exit — seam checkpoint, not a working Android demo
+# Experimental phone exit — Rust integration checkpoint
 
 ## Implemented
 
-Imported fips2go at 05fe475, preserving its MIT license/notices and merging the existing own-repository history (README and feasibility document preserved). No upstream writes.
+Imported fips2go at 05fe475 with its MIT notices intact; own repository only.
+Default-off JSON fields: `phone_exit_enabled` and `phone_exit_peer` (the buyer's
+fd00::/8 mesh IPv6 address). Missing/invalid-range/self peer leaves the server inert;
+malformed address syntax rejects config parsing. No Kotlin changes yet.
 
-`shim/src/phone_exit.rs` provides a separate userspace Forwarder instance with an explicit enabled flag, a single pinned fd00::/8 peer, outer source/destination validation, derived inner IPv4 source validation, bounded ingress queue, TCP MSS clamp, reply wrapping, and stop/revoke lifecycle. Missing/invalid peer or disabled state starts no forwarder. IPv4 TCP/UDP only; fragments and oversized packets are refused. Callers MUST supply authenticated mesh-delivered packets, not untrusted underlay packets.
+The pump's receive bridge admits the pinned peer before buyer `ExitSwitch` handling.
+It consumes only `Node::enable_app_owned_tun()` delivery. In pinned FIPS 8b8433a,
+`src/node/handlers/session.rs` authenticates/decrypts the session message, then
+lines 678–694 reconstruct source IPv6 from that session's NodeAddr and destination
+from the local identity before sending to this channel. No raw underlay metadata
+or caller-supplied authentication flag is used. Replies use the node outbound
+channel, never the phone TUN writer. Default-disabled mode keeps blocking receive.
 
-## Real verification
+The separate Forwarder receives the existing VpnService socket-protect callback.
+Bridge ownership stops/joins it on shutdown and failed startup. Same-config TUN
+rebind keeps it; changing enabled/pinned-peer config rebuilds the node and revokes
+old state. Queues are 64 packets each, reply burst is 64, mesh output is nonblocking,
+and admission has a conservative 64-distinct-flow lifetime budget (restart resets
+it). This is not a full ipstack memory/CPU bound or production abuse defense.
 
-- Tests written against inert seam first: 2 failed (admission and reply), 2 passed (refusals). This is not a claim that every refusal had independent RED evidence.
-- Implemented seam: all 4 tests pass, including wrong peer/source/destination/fragments, disabled/empty allowlist, admission + stop, reply shape/destination.
-- Full host suite: 143 passed, 1 failed, 3 ignored. The failing existing `exit::tests::fips_carries_ipv4_in_ipv6_between_nodes` also fails when the new module is removed (baseline); packet did not arrive at node B. Suite logs include peer ACL denial.
-- Host compilation succeeded with pinned Rust 1.94.1 and libclang18.
-- No Android JNI build/APK produced, no emulator boot, no UI/device verification.
-- Reply test injects the output channel; it does NOT prove internet round-trip forwarding.
+## Verification
 
-## Required next checkpoint
+- `cargo test --manifest-path shim/Cargo.toml phone_exit -- --test-threads=1`:
+  **7 passed**, including a real UDP loopback echo through the protected Forwarder,
+  reply encapsulation, disabled/missing/wrong peer, flow budget, idempotent shutdown,
+  and engine same-config rebind / revoke-by-config-rebuild / stop.
+- UDP test observes a valid socket fd in the protect callback before the receiver
+  gets payload. It uses actual UDP echo replies, not the injected output-channel
+  fixture (which remains a separate validation test).
+- Full host suite: **146 passed, 1 failed, 3 ignored**. Existing baseline failure:
+  `exit::tests::fips_carries_ipv4_in_ipv6_between_nodes`, `src/exit.rs:1395:9`,
+  `IPv4-in-IPv6 packet did not arrive intact at node B`; logs report
+  `Rejected peer by ACL ... context=outbound_connect decision=denylist match`.
+  Prior checkpoint reproduced this with the seam removed. Not fixed or suppressed.
+- Host builds source `android-env.sh` with `FIPS_LIBCLANG_PATH=/usr/lib/llvm-18/lib`.
+  Script warns default NDK path is missing; host compilation/tests succeed.
+- Logs: manager scratch `phone-exit-targeted.log` and `phone-exit-full.log`.
 
-Wire server admission before the buyer-side ExitSwitch drop path in the authenticated mesh receive bridge. Route replies through mesh output, never the phone TUN. Own lifecycle under engine shutdown/rebind, leaving VpnService the dataplane owner and passing its protect callback. Add default-off config and visible experimental toggle + pinned-peer field. Build arm64 and x86_64 JNI then APK, run host UDP loopback end-to-end forwarding test and isolated emulator test. Review resource bounds: existing Forwarder output channel remains unbounded; this checkpoint is not safe for untrusted/public service deployment. No payment, discovery, keyless hotspot, or production claims.
+## Remaining gates
 
-Worker delegation failed before edits (output truncation), so this is deliberately the authorized seam-only checkpoint. Existing native build observed in a different repository was not touched or claimed as this build.
+Full encrypted two-node forwarding integration is not demonstrated while the
+baseline mesh test remains red. The UDP test exercises server admission/Forwarder,
+not an encrypted mesh transport. No Android ABI build, APK, UI toggle/pin field,
+emulator/device test, or on-device protect verification yet. No payments,
+discovery, keyless hotspot, public service safety, or production readiness claims.

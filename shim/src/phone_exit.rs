@@ -13,6 +13,8 @@ pub struct PhoneExit {
     input: tokio::sync::mpsc::Sender<Vec<u8>>,
     replies: mpsc::Receiver<Vec<u8>>,
     forwarder: Option<Forwarder>,
+    // Demo lifetime budget: at most 64 distinct flows until restart/revoke.
+    flows: std::sync::Mutex<std::collections::HashSet<[u8; 9]>>,
 }
 impl PhoneExit {
     pub fn spawn(
@@ -23,7 +25,7 @@ impl PhoneExit {
         mtu: u16,
     ) -> std::io::Result<Self> {
         let (input, rx) = tokio::sync::mpsc::channel(64);
-        let (tx, replies) = mpsc::channel();
+        let (tx, replies) = mpsc::sync_channel(64);
         let enabled = enabled && ours[0] == 0xfd && peer.is_some_and(|p| p[0] == 0xfd && p != ours);
         let running = Arc::new(AtomicBool::new(enabled));
         let forwarder = if enabled {
@@ -45,6 +47,7 @@ impl PhoneExit {
             input,
             replies,
             forwarder,
+            flows: Default::default(),
         })
     }
     /// Call ONLY on authenticated mesh delivery, never raw underlay input.
@@ -70,10 +73,20 @@ impl PhoneExit {
         {
             return false;
         }
+        let ihl = usize::from(inner[0] & 15) * 4;
+        if ihl < 20 || inner.len() < ihl + 8 { return false; }
+        let mut key = [0; 9];
+        key[0] = inner[9];
+        key[1..5].copy_from_slice(&inner[16..20]);
+        key[5..9].copy_from_slice(&inner[ihl..ihl + 4]);
+        let mut flows = self.flows.lock().unwrap();
+        if !flows.contains(&key) && flows.len() >= 64 { return false; }
+        flows.insert(key);
         let mut inner = inner.to_vec();
         exit::clamp_mss(&mut inner, exit::MSS_IPV4);
         self.input.try_send(inner).is_ok()
     }
+    pub fn enabled(&self) -> bool { self.running.load(Ordering::Acquire) }
     pub fn reply(&self) -> Option<Vec<u8>> {
         if !self.running.load(Ordering::Acquire) {
             return None;
@@ -129,11 +142,62 @@ mod tests {
         )
     }
     #[test]
+    fn protected_udp_loopback_and_shutdown() {
+        use std::{net::UdpSocket, time::{Duration, Instant}};
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let protected = Arc::new(AtomicBool::new(false));
+        let observed = protected.clone();
+        let hook: SocketProtect = Arc::new(move |fd| {
+            assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0);
+            observed.store(true, Ordering::SeqCst);
+        });
+        let mut s = PhoneExit::spawn(true, Some(addr(1)), addr(2), Some(hook), 1280).unwrap();
+        let mut ip = inner(exit::inner_ipv4(&addr(1)).octets(), [127,0,0,1]);
+        ip.extend_from_slice(b"phone-exit");
+        let len = ip.len() as u16;
+        ip[2..4].copy_from_slice(&len.to_be_bytes());
+        ip[22..24].copy_from_slice(&socket.local_addr().unwrap().port().to_be_bytes());
+        ip[24..26].copy_from_slice(&(len - 20).to_be_bytes());
+        let request = exit::wrap(&ip, &addr(1), &addr(2));
+        assert!(s.submit(&request));
+        let mut buf = [0;128];
+        let (n, from) = socket.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"phone-exit");
+        assert!(protected.load(Ordering::SeqCst));
+        socket.send_to(&buf[..n], from).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let reply = loop {
+            if let Some(p) = s.reply() { break p; }
+            assert!(Instant::now() < deadline, "forwarder reply timeout");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(&reply[8..24], &addr(2));
+        assert_eq!(&reply[24..40], &addr(1));
+        let inner = exit::unwrap(&reply, &addr(2)).unwrap();
+        assert_eq!(&inner[28..], b"phone-exit");
+        assert!(s.stop());
+        assert!(!s.submit(&request));
+        assert!(s.reply().is_none());
+        assert!(s.stop());
+    }
+    #[test]
     fn valid_admitted_and_stop_revokes() {
         let mut s = PhoneExit::spawn(true, Some(addr(1)), addr(2), None, 1280).unwrap();
         assert!(s.submit(&request()));
         assert!(s.stop());
         assert!(!s.submit(&request()));
+    }
+    #[test]
+    fn flow_budget_is_bounded() {
+        let s = PhoneExit::spawn(true, Some(addr(1)), addr(2), None, 1280).unwrap();
+        for port in 0u16..65 {
+            let mut p = request();
+            p[60..62].copy_from_slice(&port.to_be_bytes());
+            let admitted = s.submit(&p);
+            if port == 64 { assert!(!admitted); }
+        }
+        assert_eq!(s.flows.lock().unwrap().len(), 64);
     }
     #[test]
     fn disabled_and_empty_allowlist_refuse() {

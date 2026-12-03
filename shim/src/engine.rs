@@ -505,7 +505,16 @@ fn start_inner(
         None
     };
 
+    let phone_exit = crate::phone_exit::PhoneExit::spawn(
+        shim_config.phone_exit_enabled,
+        shim_config.phone_exit_peer.map(|p| p.octets()),
+        *our_fips_addr.as_bytes(), engine_protect.clone(), FORWARD_MTU,
+    ).map_err(|e| {
+        abort_start(stop_tx_slot.take(), &running, forwarder.take(), node_slot.take(), owned_fd);
+        format!("spawn phone exit: {e}")
+    })?;
     let pump = Pump::spawn(PumpConfig {
+        phone_exit,
         tun_fd: owned_fd,
         running: running.clone(),
         processor,
@@ -1338,6 +1347,32 @@ mod tests {
     /// The engine is a process singleton, and cargo runs tests in parallel:
     /// every test that starts one holds this for its whole run.
     static ENGINE_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn phone_exit_rebind_revoke_and_stop() {
+        let _serial = engine_test_lock();
+        let identity = crate::config::derive_identity("").unwrap();
+        let peer = crate::config::derive_identity("").unwrap();
+        let mut cfg = serde_json::json!({"nsec": identity.nsec,
+            "enable_fips_dns": false, "forward_clearnet": false,
+            "phone_exit_enabled": true, "phone_exit_peer": peer.address,
+            "log_level": "error"});
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        start(&cfg.to_string(), fds[0], None).unwrap();
+        let first = lock(&ENGINE).as_ref().unwrap().start;
+        network_changed(fds[0], None).unwrap();
+        assert_eq!(lock(&ENGINE).as_ref().unwrap().start, first);
+        cfg["phone_exit_enabled"] = false.into();
+        assert!(!same_but_exit(&cfg.to_string(), &lock(&ENGINE).as_ref().unwrap().config_json));
+        network_changed(fds[0], Some(&cfg.to_string())).unwrap();
+        assert_ne!(lock(&ENGINE).as_ref().unwrap().start, first);
+        stop();
+        stop();
+        assert!(!is_running());
+        unsafe { libc::close(fds[0]); libc::close(fds[1]); }
+    }
+
 
     fn engine_test_lock() -> std::sync::MutexGuard<'static, ()> {
         ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner())

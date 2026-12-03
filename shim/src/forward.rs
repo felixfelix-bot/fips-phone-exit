@@ -59,9 +59,28 @@ pub struct DnsOverTcp {
 /// The `ipstack` "device": an `AsyncRead`/`AsyncWrite` of raw IP packets.
 /// Reads the non-mesh packets the pump classifier feeds it; writes the
 /// stack's response packets straight to the TUN writer channel.
+pub enum PacketOutput {
+    Tun(StdSender<Vec<u8>>),
+    Bounded(std::sync::mpsc::SyncSender<Vec<u8>>),
+}
+impl From<StdSender<Vec<u8>>> for PacketOutput {
+    fn from(tx: StdSender<Vec<u8>>) -> Self { Self::Tun(tx) }
+}
+impl From<std::sync::mpsc::SyncSender<Vec<u8>>> for PacketOutput {
+    fn from(tx: std::sync::mpsc::SyncSender<Vec<u8>>) -> Self { Self::Bounded(tx) }
+}
+impl PacketOutput {
+    fn send(&self, packet: Vec<u8>) {
+        match self {
+            Self::Tun(tx) => { let _ = tx.send(packet); }
+            Self::Bounded(tx) => { let _ = tx.try_send(packet); }
+        }
+    }
+}
+
 struct ForwardDevice {
     inbound: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    to_tun: StdSender<Vec<u8>>,
+    to_tun: PacketOutput,
     leftover: Vec<u8>,
     pos: usize,
 }
@@ -219,12 +238,13 @@ impl Forwarder {
     /// are dialed through `protect` so they bypass the VPN.
     pub fn spawn(
         inbound: tokio::sync::mpsc::Receiver<Vec<u8>>,
-        to_tun: StdSender<Vec<u8>>,
+        to_tun: impl Into<PacketOutput>,
         protect: Option<SocketProtect>,
         running: Arc<AtomicBool>,
         mtu: u16,
         dns: Option<DnsOverTcp>,
     ) -> io::Result<Self> {
+        let to_tun = to_tun.into();
         let shutdown = Arc::new(Notify::new());
         let shutdown_rx = shutdown.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -309,7 +329,7 @@ impl Drop for Forwarder {
 #[allow(clippy::too_many_arguments)]
 async fn run(
     inbound: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    to_tun: StdSender<Vec<u8>>,
+    to_tun: PacketOutput,
     protect: Option<SocketProtect>,
     running: Arc<AtomicBool>,
     shutdown: Arc<Notify>,

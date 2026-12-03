@@ -144,6 +144,7 @@ pub struct PumpConfig {
     pub outbound_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
     /// mesh → app (fed by the node).
     pub inbound_rx: Receiver<Vec<u8>>,
+    pub phone_exit: crate::phone_exit::PhoneExit,
     /// Replies to the shim's own in-process mesh flows ([`crate::meshhttp`]),
     /// taken out before the firewall and the TUN.
     pub divert: Arc<crate::meshhttp::Divert>,
@@ -176,6 +177,7 @@ impl Pump {
             processor,
             outbound_tx,
             inbound_rx,
+            mut phone_exit,
             divert,
             filter,
             dns_addr,
@@ -185,6 +187,7 @@ impl Pump {
             writer_tx,
             writer_rx,
         } = config;
+        let reply_mesh = outbound_tx.clone();
         let reader = ReaderCtx {
             processor,
             outbound_tx,
@@ -197,8 +200,8 @@ impl Pump {
         };
         let io = spawn_io(tun_fd, &reader, &running, writer_rx)?;
 
-        // Bridge: node inbound → writer channel. No tick: recv() blocks until
-        // the node drops its inbound sender (end of drain) or the writer dies.
+        // Bridge: authenticated node inbound → server admission or writer.
+        // Default-off keeps blocking recv; server mode polls bounded replies.
         // It never touches the fd, so it lives across fd swaps.
         let (bridge_done_tx, bridge_done) = std::sync::mpsc::channel();
         let spawned = {
@@ -211,8 +214,22 @@ impl Pump {
                     // is visible in Diagnostics without log flooding.
                     let mut logged_ports = std::collections::HashSet::new();
                     while running.load(Ordering::Relaxed) {
-                        match inbound_rx.recv() {
+                        // Bounded burst; no reply ever enters the phone TUN.
+                        for _ in 0..64 {
+                            let Some(reply) = phone_exit.reply() else { break; };
+                            let _ = reply_mesh.try_send(reply);
+                        }
+                        let incoming = if phone_exit.enabled() {
+                            inbound_rx.recv_timeout(std::time::Duration::from_millis(10))
+                        } else {
+                            inbound_rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+                        };
+                        match incoming {
                             Ok(mut pkt) => {
+                                // This channel is FIPS's authenticated session delivery:
+                                // handlers/session.rs reconstructs IPv6 src from the
+                                // authenticated session NodeAddr, not a peer header.
+                                if phone_exit.submit(&pkt) { continue; }
                                 // The MSS a peer announces bounds what this
                                 // side sends it. The node's processor clamps
                                 // only what goes out, so bound what comes
@@ -259,9 +276,11 @@ impl Pump {
                                     break;
                                 }
                             }
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                             Err(_) => break, // node dropped its sender
                         }
                     }
+                    phone_exit.stop();
                     tracing::info!("TUN bridge stopped");
                     let _ = bridge_done_tx.send(());
                 })
