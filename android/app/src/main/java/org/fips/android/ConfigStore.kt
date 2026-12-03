@@ -167,7 +167,7 @@ object ConfigStore {
     const val DEF_HOTSPOT = true
     /** Off: it needs three runtime permissions and is new. */
     const val DEF_BLE = false
-    const val DEF_AUTO_UPDATE = true
+    const val DEF_AUTO_UPDATE = false
     const val DEF_FORWARD_CLEARNET = true
     const val DEF_WORKER_THREADS = 1
     const val DEF_LOG_LEVEL = "info"
@@ -726,6 +726,9 @@ object ConfigStore {
             )
         }
 
+        PhoneExitConfig.append(config,
+            p.getBoolean(PhoneExitConfig.ENABLED, PhoneExitConfig.DEFAULT_ENABLED),
+            p.getString(PhoneExitConfig.PEER, "") ?: "")
         return config.toString()
     }
 }

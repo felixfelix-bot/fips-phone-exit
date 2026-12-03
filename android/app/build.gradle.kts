@@ -18,11 +18,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "org.fips.android"
+        applicationId = "org.fips.android.phoneexitdemo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 42
-        versionName = "0.16.0"
+        versionCode = 43
+        versionName = "0.17.0-phoneexit-demo.1"
     }
 
     signingConfigs {
@@ -43,7 +43,7 @@ android {
         // packages everything in jniLibs, release ships only the
         // device-verified arm64-v8a.
         debug {
-            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
         release {
             isMinifyEnabled = false
@@ -70,6 +70,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

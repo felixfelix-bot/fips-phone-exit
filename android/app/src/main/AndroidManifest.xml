@@ -50,7 +50,7 @@
 
     <application
         android:name=".FipsApplication"
-        android:label="fips2go"
+        android:label="FIPS Phone Exit Demo"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
@@ -103,7 +103,7 @@
         <!-- Exposes the downloaded update APK to the package installer. -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="org.fips.android.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

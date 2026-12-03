@@ -17,6 +17,24 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
+        <TextView style="@style/SettingsHeader" android:text="Experimental phone exit" />
+        <TextView style="@style/Widget.Fips.Summary"
+            android:text="OFF by default. Share this phone’s Internet with ONE pinned FIPS peer. Experimental, no payments or public-service safety. Controls apply immediately and disconnect the mesh; reconnect after enabling. Saving a new pin turns the demo OFF." />
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/phone_exit_peer_layout"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:hint="Buyer npub (not an exit server)">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/phone_exit_peer" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:inputType="textNoSuggestions" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/phone_exit_save_peer" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="Save pin and disable" />
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/phone_exit_enabled" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="Enable experimental phone exit" />
+
         <!-- Bootstrap peer. Seeded to a working public server on first run,
              so this page needs no attention at all to get connected. -->
         <TextView style="@style/SettingsHeader" android:text="Bootstrap peer" />

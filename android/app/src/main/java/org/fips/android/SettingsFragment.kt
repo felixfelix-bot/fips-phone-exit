@@ -91,6 +91,7 @@ class SettingsFragment : Fragment() {
         load(view)
         setupBootstrapDropdown(view)
         setupAdvancedToggle(view)
+        setupPhoneExit(view)
         sw(view, R.id.hotspot).setOnCheckedChangeListener { _, checked ->
             // Flipping the toggle on is an explicit request for the feature,
             // so the system prompt needs no preamble.
@@ -334,8 +335,8 @@ class SettingsFragment : Fragment() {
             p.getBoolean(CS.BOOTSTRAP_FALLBACKS, CS.DEF_BOOTSTRAP_FALLBACKS) ||
             sw(view, R.id.hotspot).isChecked != CS.hotspotEnabled(requireContext()) ||
             sw(view, R.id.ble).isChecked != CS.bleEnabled(requireContext()) ||
-            sw(view, R.id.auto_update).isChecked !=
-            p.getBoolean(CS.AUTO_UPDATE, CS.DEF_AUTO_UPDATE) ||
+            // The updater switch is forced off and disabled in this demo;
+            // it never takes part in the unsaved-edits check.
             sw(view, R.id.forward_clearnet).isChecked !=
             p.getBoolean(CS.FORWARD_CLEARNET, CS.DEF_FORWARD_CLEARNET) ||
             (e(R.id.worker_threads).toIntOrNull() ?: CS.DEF_WORKER_THREADS).coerceIn(0, 16) !=
@@ -421,6 +422,60 @@ class SettingsFragment : Fragment() {
         endpointField.doAfterTextChanged { syncSelection() }
     }
 
+    /** This security-sensitive card applies independently of the general Save button.
+     * Any change stops the service: no old pin survives until a later reconnect. */
+    private fun setupPhoneExit(view: View) {
+        val p = CS.prefs(requireContext())
+        val toggle = sw(view, R.id.phone_exit_enabled)
+        val peer = edit(view, R.id.phone_exit_peer)
+        val layout = view.findViewById<TextInputLayout>(R.id.phone_exit_peer_layout)
+        peer.setText(p.getString(PhoneExitConfig.PEER, ""))
+        toggle.isChecked = p.getBoolean(PhoneExitConfig.ENABLED, false)
+        fun stop() {
+            // Only tear down a live session; a stray start would relaunch it.
+            if (FipsVpnService.tunnelActive || runCatching { FipsNative.isRunning() }.getOrDefault(false)) {
+                requireContext().startService(
+                    android.content.Intent(requireContext(), FipsVpnService::class.java)
+                        .setAction(FipsVpnService.ACTION_DISCONNECT))
+            }
+        }
+        var listener: android.widget.CompoundButton.OnCheckedChangeListener? = null
+        listener = android.widget.CompoundButton.OnCheckedChangeListener { _, enabled ->
+            val npub = peer.text.toString().trim()
+            if (enabled && PhoneExitConfig.address(npub) == null) {
+                layout.error = "Enter a valid buyer npub (native-derived fd00::/8 address)"
+                // Revert without persisting an invalid pin.
+                toggle.setOnCheckedChangeListener(null)
+                toggle.isChecked = false
+                toggle.setOnCheckedChangeListener(listener)
+            } else {
+                layout.error = null
+                p.edit().putString(PhoneExitConfig.PEER, npub)
+                    .putBoolean(PhoneExitConfig.ENABLED, enabled).apply()
+                stop()
+                Ui.snack(view, if (enabled) "Saved — reconnect to enable the one-peer demo"
+                    else "Phone exit disabled")
+            }
+        }
+        toggle.setOnCheckedChangeListener(listener)
+        view.findViewById<View>(R.id.phone_exit_save_peer).setOnClickListener {
+            val npub = peer.text.toString().trim()
+            if (PhoneExitConfig.address(npub) == null) {
+                layout.error = "Enter a valid buyer npub"
+            } else {
+                layout.error = null
+                // A new pin always requires explicit re-enabling.
+                p.edit().putString(PhoneExitConfig.PEER, npub)
+                    .putBoolean(PhoneExitConfig.ENABLED, false).apply()
+                toggle.setOnCheckedChangeListener(null)
+                toggle.isChecked = false
+                toggle.setOnCheckedChangeListener(listener)
+                stop()
+                Ui.snack(view, "Pin saved, demo OFF — enable then connect")
+            }
+        }
+    }
+
     private fun load(view: View) {
         val p = CS.prefs(requireContext())
         view.findViewById<TextView>(R.id.nostr_discovery_summary).text =
@@ -455,7 +510,9 @@ class SettingsFragment : Fragment() {
         sw(view, R.id.bootstrap_fallbacks).isChecked =
             p.getBoolean(CS.BOOTSTRAP_FALLBACKS, CS.DEF_BOOTSTRAP_FALLBACKS)
         sw(view, R.id.hotspot).isChecked = CS.hotspotEnabled(requireContext())
-        sw(view, R.id.auto_update).isChecked = p.getBoolean(CS.AUTO_UPDATE, CS.DEF_AUTO_UPDATE)
+        sw(view, R.id.auto_update).isChecked = false
+        sw(view, R.id.auto_update).isEnabled = false
+        sw(view, R.id.auto_update).text = "Upstream updates disabled in demo"
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
             sw(view, R.id.hotspot).isEnabled = false
         }

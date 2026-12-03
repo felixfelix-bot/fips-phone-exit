@@ -77,6 +77,9 @@ class MainActivity : AppCompatActivity() {
      * and Diagnostics' manual "Check for updates" keeps working either way.
      */
     private fun autoUpdateCheck() {
+        // Demo build: never query or replace the upstream release, so an
+        // upstream APK cannot overwrite this distinct application id's data.
+        if (Updater.DEMO_BUILD) return
         if (!ConfigStore.prefs(this).getBoolean(ConfigStore.AUTO_UPDATE, ConfigStore.DEF_AUTO_UPDATE)) return
         val current = packageManager.getPackageInfo(packageName, 0).versionName ?: return
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: return

@@ -16,6 +16,7 @@ import java.security.MessageDigest
  * checked against the release's published .sha256 asset before install.
  */
 object Updater {
+    const val DEMO_BUILD = true
     private const val LATEST_URL =
         "https://api.github.com/repos/fr34aky/fips2go/releases/latest"
 
@@ -28,6 +29,7 @@ object Updater {
 
     /** Latest release if strictly newer than [currentVersion], else null. */
     fun check(currentVersion: String, abi: String): Update? {
+        check(!DEMO_BUILD) { "Upstream updates are disabled in the phone-exit demo" }
         val json = JSONObject(get(LATEST_URL))
         val version = json.getString("tag_name").removePrefix("v")
         if (!isNewer(version, currentVersion)) return null
@@ -52,6 +54,7 @@ object Updater {
      * ready-to-install file.
      */
     fun fetch(context: Context, update: Update): File {
+        check(!DEMO_BUILD) { "Upstream updates are disabled in the phone-exit demo" }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         // One file per version; stale versions are cleaned out.
         val apk = File(dir, "fips-android-v${update.version}.apk")

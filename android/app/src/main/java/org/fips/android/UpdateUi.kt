@@ -67,7 +67,7 @@ object UpdateUi {
             return
         }
         val uri = FileProvider.getUriForFile(
-            activity, "org.fips.android.fileprovider", apk
+            activity, "${activity.packageName}.fileprovider", apk
         )
         activity.startActivity(
             Intent(Intent.ACTION_VIEW)
