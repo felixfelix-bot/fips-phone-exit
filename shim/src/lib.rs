@@ -24,6 +24,7 @@ pub mod meshtcp;
 pub mod meshudp;
 pub mod names;
 pub mod packet;
+pub mod phone_exit;
 pub mod pump;
 pub mod shop;
 #[cfg(feature = "wallet")]
