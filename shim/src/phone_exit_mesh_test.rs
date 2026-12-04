@@ -46,7 +46,7 @@ fn datagram(src: [u8; 4], dst: [u8; 4], port: u16, payload: &[u8]) -> Vec<u8> {
     ip
 }
 
-fn node_config(id: &fips::Identity, port: u16) -> fips::Config {
+pub(super) fn node_config(id: &fips::Identity, port: u16) -> fips::Config {
     let mut c = fips::Config::new();
     c.node.identity.nsec = Some(fips::identity::encode_nsec(&id.keypair().secret_key()));
     c.transports.udp = fips::config::TransportInstances::Single(fips::config::UdpConfig {

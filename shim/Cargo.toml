@@ -94,7 +94,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tungstenite = { version = "0.26", default-features = false }
 # The userspace peer in the meshudp echo test answers echo requests by
 # itself; real nodes answer through their kernels. Test builds only.
-smoltcp = { version = "0.14.0", default-features = false, features = ["auto-icmp-echo-reply"] }
+smoltcp = { version = "0.14.0", default-features = false, features = ["auto-icmp-echo-reply", "proto-ipv4"] }
 
 [profile.release]
 strip = true
