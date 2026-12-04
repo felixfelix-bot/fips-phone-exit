@@ -183,6 +183,32 @@ mod tests {
         assert!(s.stop());
     }
     #[test]
+    fn failed_protection_never_sends_udp_payload() {
+        use std::{net::UdpSocket, time::Duration};
+        let endpoint = UdpSocket::bind("127.0.0.1:0").unwrap();
+        endpoint.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let seen = called.clone();
+        let hook: SocketProtect = Arc::new(move |_| {
+            seen.store(true, Ordering::SeqCst);
+            false
+        });
+        let mut server = PhoneExit::spawn(true, Some(addr(1)), addr(2), Some(hook), 1280).unwrap();
+        let mut ip = inner(exit::inner_ipv4(&addr(1)).octets(), [127,0,0,1]);
+        ip.extend_from_slice(b"must-not-egress");
+        let len = ip.len() as u16;
+        ip[2..4].copy_from_slice(&len.to_be_bytes());
+        ip[22..24].copy_from_slice(&endpoint.local_addr().unwrap().port().to_be_bytes());
+        ip[24..26].copy_from_slice(&(len - 20).to_be_bytes());
+        assert!(server.submit(&exit::wrap(&ip, &addr(1), &addr(2))));
+        let error = endpoint.recv_from(&mut [0;128]).expect_err("failed protection leaked UDP payload");
+        assert!(matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut));
+        assert!(called.load(Ordering::SeqCst), "request never reached protection boundary");
+        assert!(server.reply().is_none());
+        assert!(server.stop());
+    }
+
+    #[test]
     fn valid_admitted_and_stop_revokes() {
         let mut s = PhoneExit::spawn(true, Some(addr(1)), addr(2), None, 1280).unwrap();
         assert!(s.submit(&request()));
