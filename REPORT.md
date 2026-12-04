@@ -78,10 +78,11 @@ Android build, this checkpoint:
   (`FIPS_NDK_HOME=~/android-sdk/ndk/26.1.10909125`): release `libfips_android.so` for
   both targets.
 - `./build-apk.sh` (Gradle 8.7, JDK 17, compileSdk 34): **BUILD SUCCESSFUL**.
+  Final APK rebuilt with `--rerun-tasks` after all Kotlin edits (1m42s); unit tests re-ran 5/5.
 - `testDebugUnitTest` — `TEST-org.fips.android.PhoneExitConfigTest.xml`:
   `tests="5" skipped="0" failures="0" errors="0"`.
 - APK `android/app/build/outputs/apk/debug/app-debug.apk`, sha256
-  `fa47c01cd06d841a3b6ee715a09c540ec8427f4f71455e9c6780ba919d7791e0`:
+  `709601ec7d14359b18b45ab685e89deaac6f0f599066ebe78b387c4f2d70e920`:
   `aapt2 dump badging` → `package: name='org.fips.android.phoneexitdemo'
   versionCode='43' versionName='0.17.0-phoneexit-demo.1'`,
   `application-label:'FIPS Phone Exit Demo'`. Contains exactly
@@ -89,9 +90,11 @@ Android build, this checkpoint:
 - Packaged arm64 `.so` exports 28 `Java_org_fips…` JNI symbols and carries the
   phone-exit code path. Packaged hash equals the AGP-stripped intermediate
   (`6d3a930d…`); it differs from the jniLibs input only because AGP strips debug
-  symbols in debug builds.
+  symbols in debug builds. Rebuilt from clean outputs after the last source edit, so the
+  packaged libraries are not stale artifacts.
 - Logs: `/home/c08r4d0r/.tmp/phone-exit-native-build.log`, `phone-exit-x86-build.log`,
-  `phone-exit-apk-build.log`, `phone-exit-android-checkpoint-tests.log`.
+  `phone-exit-gradle-fresh.log`, `phone-exit-gradle.log`,
+  `phone-exit-android-checkpoint-tests.log`, `phone-exit-full-final.log`.
 
 ## Remaining gates
 
