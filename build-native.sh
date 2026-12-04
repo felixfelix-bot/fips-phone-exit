@@ -4,7 +4,7 @@
 #
 #   ./build-native.sh                 # all supported ABIs
 #   ./build-native.sh arm64-v8a       # just one (any of: arm64-v8a,
-#                                     #   x86_64)
+#                                     #   armeabi-v7a, x86_64)
 #   SHIM_FEATURES=wallet ./build-native.sh   # with the in-app wallet
 #                                     #   (docs/wallet.md; no release has it)
 set -euo pipefail

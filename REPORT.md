@@ -57,8 +57,10 @@ it). This is not a full ipstack memory/CPU bound or production abuse defense.
   in-app updates are disabled in code (`Updater.DEMO_BUILD` checked before any network
   use; `MainActivity` returns before starting the check), so no upstream release APK
   can replace this build.
-- Native libraries rebuilt from this tree for arm64-v8a and x86_64; armeabi-v7a dropped
-  from the debug ABI filter so the APK carries no ABI without a library.
+- Native libraries rebuilt from this tree for **all three** ABIs (arm64-v8a, armeabi-v7a,
+  x86_64), keeping `build-native.sh`, `rust-toolchain.toml` and the debug `abiFilters` in
+  sync as `build.yml` requires. An earlier attempt to trim the debug filter to the two
+  ABIs built here failed CI's ABI-sync and APK-contents checks; the filter is restored.
 
 ## Verification
 
@@ -74,26 +76,35 @@ Host Rust re-run in this tree (code unchanged by this checkpoint):
 
 Android build, this checkpoint:
 
-- `./build-native.sh arm64-v8a` then `./build-native.sh x86_64`
+- `./build-native.sh arm64-v8a x86_64` then `./build-native.sh armeabi-v7a`
   (`FIPS_NDK_HOME=~/android-sdk/ndk/26.1.10909125`): release `libfips_android.so` for
-  both targets.
+  all three ABIs. Note the script copies with `cp` into an existing jniLibs dir, so a
+  re-run reports `File exists` for an already-copied ABI; the hashes below were taken
+  from the APK itself, not the script's exit status.
 - `./build-apk.sh` (Gradle 8.7, JDK 17, compileSdk 34): **BUILD SUCCESSFUL**.
   Final APK rebuilt with `--rerun-tasks` after all Kotlin edits (1m42s); unit tests re-ran 5/5.
 - `testDebugUnitTest` — `TEST-org.fips.android.PhoneExitConfigTest.xml`:
   `tests="5" skipped="0" failures="0" errors="0"`.
 - APK `android/app/build/outputs/apk/debug/app-debug.apk`, sha256
-  `709601ec7d14359b18b45ab685e89deaac6f0f599066ebe78b387c4f2d70e920`:
+  `61b4ea3a0097ac2d740d99f8b451b829e2aa6815d3f3a06c262088f50ddd7aa0`:
   `aapt2 dump badging` → `package: name='org.fips.android.phoneexitdemo'
   versionCode='43' versionName='0.17.0-phoneexit-demo.1'`,
-  `application-label:'FIPS Phone Exit Demo'`. Contains exactly
-  `lib/arm64-v8a/libfips_android.so` and `lib/x86_64/libfips_android.so`.
+  `application-label:'FIPS Phone Exit Demo'`. Contains exactly three libs, one per ABI:
+  `lib/arm64-v8a/libfips_android.so` (19,984,096 B), `lib/armeabi-v7a/libfips_android.so`
+  (14,808,540 B), `lib/x86_64/libfips_android.so` (21,921,488 B). Page alignment read from
+  the packaged libs: 0x4000 arm64/x86_64, 0x1000 armeabi-v7a. All three were rebuilt from
+  this tree; the `File exists` line in the native build log is the second-ABI copy, not a
+  stale library (mtime 01:11 for armeabi-v7a).
 - Packaged arm64 `.so` exports 28 `Java_org_fips…` JNI symbols and carries the
-  phone-exit code path. Packaged hash equals the AGP-stripped intermediate
-  (`6d3a930d…`); it differs from the jniLibs input only because AGP strips debug
-  symbols in debug builds. Rebuilt from clean outputs after the last source edit, so the
+  phone-exit code path (`phone_exit_enabled` string present). Packaged hash equals the
+  AGP-stripped intermediate (`6d3a930d…` arm64, `da003337…` x86_64, `b0472040…` armv7);
+  it differs from the jniLibs input only because AGP strips debug symbols. Rebuilt from clean outputs after the last source edit, so the
   packaged libraries are not stale artifacts.
+- CI on this PR flagged the trimmed debug ABI filter (`armeabi-v7a missing from the debug
+  APK`; `ABI list differs between build-native.sh and debug abiFilters`) — the filter is
+  restored to three ABIs and armv7 rebuilt, not worked around in the workflow.
 - Logs: `/home/c08r4d0r/.tmp/phone-exit-native-build.log`, `phone-exit-x86-build.log`,
-  `phone-exit-gradle-fresh.log`, `phone-exit-gradle.log`,
+  `phone-exit-armv7-build.log`, `phone-exit-gradle-fresh.log`, `phone-exit-gradle.log`,
   `phone-exit-android-checkpoint-tests.log`, `phone-exit-full-final.log`.
 
 ## Remaining gates

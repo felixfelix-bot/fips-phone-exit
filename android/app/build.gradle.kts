@@ -43,7 +43,7 @@ android {
         // packages everything in jniLibs, release ships only the
         // device-verified arm64-v8a.
         debug {
-            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         }
         release {
             isMinifyEnabled = false
