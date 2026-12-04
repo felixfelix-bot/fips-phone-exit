@@ -1470,6 +1470,7 @@ mod tests {
                 read_fd,
                 Some(Arc::new(move |_fd| {
                     sink.store(true, Ordering::Relaxed);
+                    true
                 })),
             )
             .unwrap_or_else(|e| panic!("start (round {round}): {e}"));
@@ -1901,6 +1902,7 @@ mod tests {
                 lock(&sink).push(addr);
             }
             let _ = socket.into_raw_fd();
+            true
         });
         start(&config, read_fd, Some(hook)).expect("start with the hotspot overlay");
         // Stop the engine however this test ends: a panic that left it running

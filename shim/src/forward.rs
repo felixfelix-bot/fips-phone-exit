@@ -218,10 +218,20 @@ fn reap(
     }
 }
 
-fn protect_fd<S: AsRawFd>(socket: &S, protect: &Option<SocketProtect>) {
+#[test]
+fn protection_failure_refuses_socket() {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let refused: SocketProtect = std::sync::Arc::new(|_| false);
+    assert!(protect_fd(&socket, &Some(refused)).is_err());
+}
+
+fn protect_fd<S: AsRawFd>(socket: &S, protect: &Option<SocketProtect>) -> io::Result<()> {
     if let Some(hook) = protect {
-        hook(socket.as_raw_fd());
+        if !hook(socket.as_raw_fd()) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "socket protection failed"));
+        }
     }
+    Ok(())
 }
 
 /// Owns the forwarder thread + its runtime.
@@ -407,7 +417,7 @@ async fn forward_tcp(
     } else {
         TcpSocket::new_v6()?
     };
-    protect_fd(&socket, &protect);
+    protect_fd(&socket, &protect)?;
     let mut server = match tokio::time::timeout(TCP_CONNECT_TIMEOUT, socket.connect(dst)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return Err(close_app_side(client, e).await),
@@ -545,7 +555,7 @@ async fn ask_upstream_tcp(
     } else {
         TcpSocket::new_v6()?
     };
-    protect_fd(&socket, protect);
+    protect_fd(&socket, protect)?;
     let mut server = socket.connect(upstream).await?;
     let len = u16::try_from(query.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "query too long"))?;
@@ -577,7 +587,7 @@ async fn forward_udp(
         (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
     };
     let server = UdpSocket::bind(bind).await?;
-    protect_fd(&server, &protect);
+    protect_fd(&server, &protect)?;
     server.connect(dst).await?;
 
     let mut from_client = vec![0u8; UDP_MAX_DATAGRAM];

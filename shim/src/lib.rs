@@ -41,7 +41,7 @@ pub mod channel;
 /// whatever else Kotlin does with it (`FipsVpnService.protectFd` moves the
 /// FIPS Hotspot socket onto its network). Handed every socket the shim dials
 /// itself and each UDP listen socket of the node. From any thread.
-pub type SocketProtect = std::sync::Arc<dyn Fn(std::os::unix::io::RawFd) + Send + Sync>;
+pub type SocketProtect = std::sync::Arc<dyn Fn(std::os::unix::io::RawFd) -> bool + Send + Sync>;
 
 /// Initialize tracing. Lines fan out to the in-app ring buffer plus the
 /// platform sink (logcat tag "fips" on Android, stderr elsewhere). Level from

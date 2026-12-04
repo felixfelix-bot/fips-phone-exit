@@ -32,19 +32,25 @@ fn protect_hook_from(env: &mut JNIEnv, callback: &JObject) -> Option<crate::Sock
                 );
                 match result {
                     Ok(value) => {
-                        if !value.z().unwrap_or(false) {
+                        let ok = value.z().unwrap_or(false);
+                        if !ok {
                             tracing::warn!(fd, "VpnService.protect returned false");
                         }
+                        ok
                     }
                     Err(e) => {
                         if env.exception_check().unwrap_or(false) {
                             let _ = env.exception_clear();
                         }
                         tracing::warn!(fd, error = %e, "protectFd call failed");
+                        false
                     }
                 }
             }
-            Err(e) => tracing::warn!(fd, error = %e, "JVM attach failed in protect hook"),
+            Err(e) => {
+                tracing::warn!(fd, error = %e, "JVM attach failed in protect hook");
+                false
+            },
         }
     }))
 }

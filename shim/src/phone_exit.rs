@@ -151,6 +151,7 @@ mod tests {
         let hook: SocketProtect = Arc::new(move |fd| {
             assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0);
             observed.store(true, Ordering::SeqCst);
+                    true
         });
         let mut s = PhoneExit::spawn(true, Some(addr(1)), addr(2), Some(hook), 1280).unwrap();
         let mut ip = inner(exit::inner_ipv4(&addr(1)).octets(), [127,0,0,1]);

@@ -113,6 +113,7 @@ fn attempt(
     let observed = protect_called.clone();
     let hook: crate::SocketProtect = Arc::new(move |_| {
         observed.store(true, Ordering::SeqCst);
+                    true
     });
     let mut server = PhoneExit::spawn(enabled, Some(pinned_addr), phone_addr, Some(hook), 1280)
         .expect("exit spawns");

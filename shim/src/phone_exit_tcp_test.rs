@@ -107,6 +107,7 @@ fn tcp_nonce_roundtrip_over_authenticated_mesh() {
         pa,
         Some(Arc::new(move |_| {
             seen.store(true, Ordering::SeqCst);
+                    true
         })),
         1280,
     )
