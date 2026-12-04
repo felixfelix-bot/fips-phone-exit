@@ -25,6 +25,8 @@ pub mod meshudp;
 pub mod names;
 pub mod packet;
 pub mod phone_exit;
+#[cfg(test)]
+mod phone_exit_mesh_test;
 pub mod pump;
 pub mod shop;
 #[cfg(feature = "wallet")]
