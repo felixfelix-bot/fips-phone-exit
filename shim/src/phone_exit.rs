@@ -28,6 +28,9 @@ impl PhoneExit {
         let (tx, replies) = mpsc::sync_channel(64);
         let enabled = enabled && ours[0] == 0xfd && peer.is_some_and(|p| p[0] == 0xfd && p != ours);
         let running = Arc::new(AtomicBool::new(enabled));
+        // Phone-exit egress requires positive protection evidence. Other
+        // forwarder users retain their existing optional-hook semantics.
+        let protect = Some(protect.unwrap_or_else(|| Arc::new(|_| false)));
         let forwarder = if enabled {
             Some(Forwarder::spawn(
                 rx,
@@ -184,6 +187,13 @@ mod tests {
     }
     #[test]
     fn failed_protection_never_sends_udp_payload() {
+        assert_udp_protection_refused(false);
+    }
+    #[test]
+    fn absent_protection_never_sends_udp_payload() {
+        assert_udp_protection_refused(true);
+    }
+    fn assert_udp_protection_refused(absent: bool) {
         use std::{net::UdpSocket, time::Duration};
         let endpoint = UdpSocket::bind("127.0.0.1:0").unwrap();
         endpoint.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -193,7 +203,7 @@ mod tests {
             seen.store(true, Ordering::SeqCst);
             false
         });
-        let mut server = PhoneExit::spawn(true, Some(addr(1)), addr(2), Some(hook), 1280).unwrap();
+        let mut server = PhoneExit::spawn(true, Some(addr(1)), addr(2), if absent { None } else { Some(hook) }, 1280).unwrap();
         let mut ip = inner(exit::inner_ipv4(&addr(1)).octets(), [127,0,0,1]);
         ip.extend_from_slice(b"must-not-egress");
         let len = ip.len() as u16;
@@ -203,7 +213,7 @@ mod tests {
         assert!(server.submit(&exit::wrap(&ip, &addr(1), &addr(2))));
         let error = endpoint.recv_from(&mut [0;128]).expect_err("failed protection leaked UDP payload");
         assert!(matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut));
-        assert!(called.load(Ordering::SeqCst), "request never reached protection boundary");
+        if !absent { assert!(called.load(Ordering::SeqCst), "request never reached protection boundary"); }
         assert!(server.reply().is_none());
         assert!(server.stop());
     }
