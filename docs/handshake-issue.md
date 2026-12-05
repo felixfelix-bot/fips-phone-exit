@@ -1,0 +1,83 @@
+# A phone exit does not complete a session with a host peer
+
+Reported against the phone-exit demo APK built from `fips` 0.6.0-dev (`8b8433a`),
+on an Android 14 x86_64 emulator. Written up because the host side of the exchange has
+been measured exhaustively and the remaining fault is inside the phone's node.
+
+## What works
+
+A completed session forwards correctly. With `sess=1` on the phone:
+
+```
+phone:   peers=3 sess=1 recv=91 deliv=91 orig=45 noroute=0 decerr=0
+harness: SEND inner=1..9 wrapped_len=92, 71-byte TCP roundtrip delivered
+```
+
+So the exit path, the pin, the address derivation and the forwarding model are all
+sound. This is not a report that the prototype does not work.
+
+## What fails
+
+On a host peer dialling the phone, the phone's node accepts the link and the tree, then
+never answers the session initiation:
+
+```
+INFO  handshake: Connection promoted to active peer peer=npub19qcd...0gl4 direction=inbound
+DEBUG session:   Session initiation started dest=npub19qcd...0gl4
+DEBUG rekey:     Session setup got no answer within the handshake timeout
+INFO  rekey:     Session handshake timed out, removing dest=... why=OpeningFailed
+```
+
+Repeating every 30 s. On the phone side the peer is present and the app is alive and
+announcing (`Received FilterAnnounce ... tree_peer=true tree_role=parent`), but
+`session_count` stays 0 and `forwarding.received_packets` stays 0 — nothing reaches the
+exit's input.
+
+## What has been excluded, by measurement rather than argument
+
+- **Path and addressing.** `tcpdump` on loopback shows handshake-shaped packets in both
+  directions (114/69, 264/168) and 1071-byte payloads. A datagram sent from inside the
+  emulator to `10.0.2.2` reaches a socket bound to `127.0.0.1`, so the host alias works.
+- **Address derivation.** `exit::inner_ipv4` reproduces exactly the `100.79.128.95` the
+  phone publishes on `tun0`, so the two sides use the same scheme.
+- **ACL.** The bench host's `/etc/fips/peers.deny` contains `ALL`, which rejects the
+  phone with `decision=denylist match` when the host node is started normally. Under the
+  isolated runner the phone is admitted and `peers` rises 2 → 3. The ACL is a bench
+  artefact, not the cause.
+- **Tree participation.** `Parent switched ... new_parent=npub19qcd...0gl4 depth=4` — the
+  phone is accepted as a parent within 14 s of the dial.
+- **The session layer in general.** Two plain `fips` nodes of the same revision, run
+  under the same isolation with each other as static peers, promote and form a tree in
+  ~35 s. So sessions work on this host between ordinary nodes.
+- **Device readiness.** Added a readiness assertion (`link_count >= 1`, state running)
+  before dialling. The next run still failed, so coarse readiness is not the differentiator.
+- **Static peer seeding of the phone npub on the harness.** Tried; it made discovery
+  worse (`peers` went 1 → 0) and is refuted.
+
+## What has not been determined
+
+Why the phone does not answer a session initiated *towards* it from a host peer, when
+the same phone completes a session with a plain node in the runs that work.
+
+Two observations that may be relevant, neither proven:
+
+- The failing runs show `MMP link metrics ... tx_pkts=128 rx_pkts=33` followed by
+  `link dead timeout basis_age_ms=30312` — the harness sends far more than it receives.
+- `bloom ... overlap` differs between a passing run (0.200) and a failing one (0.400).
+
+## Measurement caveats that cost time
+
+- The app's control socket only exists while the VPN service is running. A status read
+  returning nothing means the tunnel is down, not that the mesh is idle.
+- The emulator died three times under this workload; after a restart the app has no
+  control socket until the VPN is started again. Several "failures" were that.
+- `sudo -n unshare` in the isolated runner strips the environment, so gate and peer
+  values must be passed as arguments, not environment variables.
+- fips logs nothing below `info` unless a subscriber is initialised; the harness was
+  discarding every handshake decision until one was added.
+
+## What would settle it
+
+Instrumentation inside the phone's session state machine between "peer promoted" and
+"session established", or an equivalent trace on a real device. That is upstream code,
+so this note exists rather than a patch.
