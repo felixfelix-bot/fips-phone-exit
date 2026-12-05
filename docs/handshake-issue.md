@@ -125,6 +125,33 @@ reaches the session layer at all despite promoting the peer.
 Any single explanation that covers all three has not been found, and earlier parts of
 this note that treat the failures as one phenomenon should be read with that in mind.
 
+## The admission rule, read from the code
+
+`PhoneExit::submit` is the gate every inner packet passes, and it rejects on an IP header
+check:
+
+```rust
+if packet.len() != 40 + inner.len()
+    || inner[12..16] != exit::inner_ipv4(&peer).octets()   // source must be the buyer
+    || u16::from_be_bytes([inner[6], inner[7]]) & 0x3fff != 0   // fragments out
+    || !matches!(inner[9], 6 | 17)                              // TCP or UDP only
+```
+
+The source check is on bytes 12..16 — the **source** address, which must equal the
+address derived from the buyer's own key. That is the anti-spoofing rule, and the unit
+test `replies_only_to_pinned_inner_destination` asserts it directly: a packet from
+`127.0.0.1` gets `None`.
+
+So the rule the harness must satisfy is: send from `exit::inner_ipv4(&own_key)`. The
+harness does bind that address. What it does not do is get a reply back, because the
+**destination** it stamps on the packet is `10.0.2.2`, and the exit forwards on the
+strength of where it sends, not what it accepts — the accepted packet is written to the
+exit's TUN with its original destination intact, and `10.0.2.2` from inside the phone is
+the phone's own side of the emulator NAT.
+
+That is why `delivered_packets` rises while nothing reaches the host: the packet is
+accepted, admitted, written to `tun0`, and delivered locally to `10.0.2.2`.
+
 ## What has not been determined
 
 Why the phone does not answer a session initiated *towards* it from a host peer, when
