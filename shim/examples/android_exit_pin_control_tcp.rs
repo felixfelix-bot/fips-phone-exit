@@ -60,6 +60,13 @@ impl Device for Wire {
 fn main() {
     let mut argv = std::env::args().skip(1);
     let phone: Ipv6Addr = argv.next().expect("phone IPv6").parse().unwrap();
+    // Optional phone npub: when given, seed it as a static peer. The passing host
+    // test configures peers explicitly before either node starts; a node that only
+    // receives an inbound handshake forms peers but never a session, so packets
+    // arrive and none decrypt.
+    // Passed as an argument too: the isolated runner goes through sudo, which
+    // strips the environment, so an env-only value silently disappears.
+    let mut phone_npub: Option<String> = std::env::var("PHONE_EXIT_PHONE_NPUB").ok();
     let mode = argv.next().unwrap_or_else(|| "positive".into());
     let negative = mode == "negative";
     // Remaining arguments are unordered: a bare number is the destination port, and
@@ -71,6 +78,8 @@ fn main() {
     for arg in argv {
         if let Ok(p) = arg.parse::<u16>() {
             dst_port = p;
+        } else if arg.starts_with("npub1") {
+            phone_npub = Some(arg);
         } else {
             gate = Some(arg);
         }
@@ -96,6 +105,13 @@ fn main() {
     c.tun.enabled = true;
     c.dns.enabled = false;
     c.node.control.enabled = false;
+    if let Some(npub) = phone_npub {
+        c.peers.push(fips::config::PeerConfig::new(
+            npub,
+            "udp",
+            "10.0.2.2:19285".to_string(),
+        ));
+    }
 
     let mut wire = Wire::default();
     let mut cfg = Config::new(HardwareAddress::Ip);
