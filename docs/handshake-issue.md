@@ -206,6 +206,21 @@ the Rust log. So neither the control channel nor `adb` can read them from outsid
 app. Confirming this needs either a one-line addition that serves the log buffer over the
 control socket, or a real device where the Rust logger can be attached directly.
 
+## One useful discovery about debugging this without rebuilding
+
+The app has a log-level selector: **Settings → Advanced → Logging → Log level**, default
+`info`. It is far down the Settings page, below Inbound firewall and Performance, and
+Advanced must be expanded to reach it. That is the legitimate way to enable `debug` —
+editing the shared pref from outside is overwritten when the app flushes its own settings.
+
+This investigation reached the selector but could not actuate it through `adb input tap`:
+taps on the field and arrow had no effect and no popup appeared, even though the same
+input method scrolls the page and navigates the app. A human with a physical device can
+set it to `debug`, run the reproduction once, then `adb logcat -d -s fips` will contain
+the per-session rejection messages that are absent at `info`.
+
+That is the cheapest next measurement. It needs no code change and no rebuild.
+
 ## What would settle it
 
 Instrumentation inside the phone's session state machine between "peer promoted" and
