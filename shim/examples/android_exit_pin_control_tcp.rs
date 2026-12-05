@@ -150,9 +150,11 @@ fn main() {
             let mut sent = 0usize;
             let mut got: Vec<u8> = vec![];
             let mut first: Option<Duration> = None;
+            let mut inner_packets = 0usize;
             let end = Instant::now() + Duration::from_secs(240);
             while Instant::now() < end {
                 while let Ok(p) = input.try_recv() {
+                    inner_packets += 1;
                     if let Some(inner) = exit::unwrap(&p, &phone.octets()) {
                         wire.rx.push_back(inner.to_vec());
                     }
@@ -186,10 +188,13 @@ fn main() {
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            // inner_packets>0 proves a session existed at some point in the window,
+            // even if it is gone by the time the counters are read at the end.
             println!(
-                "FIRST_BYTES={:?} BYTES={}",
+                "FIRST_BYTES={:?} BYTES={} INNER_PACKETS={}",
                 first.map(|d| d.as_secs_f64()),
-                got.len()
+                got.len(),
+                inner_packets
             );
             let _ = stop.send(());
             got
