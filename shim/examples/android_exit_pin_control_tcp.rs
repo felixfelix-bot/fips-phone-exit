@@ -130,18 +130,23 @@ fn main() {
         let (out, input) = node.enable_app_owned_tun();
         node.start().await.unwrap();
         println!("READY destination=10.0.2.2:{dst_port} source_port={src_port} mode={mode}");
-        if let Some(gate) = gate {
-            let waited = Instant::now();
-            while !std::path::Path::new(&gate).exists() {
-                if waited.elapsed() > Duration::from_secs(600) {
-                    panic!("gate never opened: {gate}");
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            println!("GATE_OPEN after {:?}", waited.elapsed());
-        }
         let (stop, wait) = tokio::sync::oneshot::channel::<()>();
         let probe = async {
+            // The gate is awaited INSIDE this future, which runs concurrently with
+            // the node's rx loop. Awaiting it before the join stalls the node, so the
+            // phone can dial the underlay but never completes a session, and every
+            // gated run records sess 0 for reasons that have nothing to do with the
+            // pin policy.
+            if let Some(gate) = gate {
+                let waited = Instant::now();
+                while !std::path::Path::new(&gate).exists() {
+                    if waited.elapsed() > Duration::from_secs(600) {
+                        panic!("gate never opened: {gate}");
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                println!("GATE_OPEN after {:?}", waited.elapsed());
+            }
             let mut sent = 0usize;
             let mut got: Vec<u8> = vec![];
             let mut first: Option<Duration> = None;

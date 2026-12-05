@@ -65,21 +65,22 @@ fn main() {
             "READY source_port=40128 destination=10.0.2.2:19284 mode={}",
             if negative { "negative" } else { "positive" }
         );
-        // Optional gate: the caller writes this file once the app is pinned,
-        // enabled, connected and dialled. The measurement window then starts
-        // here, so UI automation cannot eat the window that measures forwarding.
-        if let Some(gate) = gate_arg {
-            let waited = Instant::now();
-            while !std::path::Path::new(&gate).exists() {
-                if waited.elapsed() > Duration::from_secs(600) {
-                    panic!("gate never opened: {gate}");
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            eprintln!("GATE_OPEN after {:?}", waited.elapsed());
-        }
         let (stop, wait) = tokio::sync::oneshot::channel::<()>();
         let probe = async {
+            // The gate must be awaited INSIDE this future, concurrently with the rx
+            // loop. Awaiting it before the join stalls the node, so the phone dials
+            // the underlay but never completes a session and every gated run records
+            // sess 0 for reasons unrelated to the pin policy.
+            if let Some(gate) = gate_arg {
+                let waited = Instant::now();
+                while !std::path::Path::new(&gate).exists() {
+                    if waited.elapsed() > Duration::from_secs(600) {
+                        panic!("gate never opened: {gate}");
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                eprintln!("GATE_OPEN after {:?}", waited.elapsed());
+            }
             let start = Instant::now();
             let mut replies = 0usize;
             let mut first: Option<Duration> = None;
