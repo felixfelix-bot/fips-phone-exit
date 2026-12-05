@@ -167,12 +167,31 @@ fn main() {
             let mut got: Vec<u8> = vec![];
             let mut first: Option<Duration> = None;
             let mut inner_packets = 0usize;
+            let mut inner_sent = 0usize;
             let end = Instant::now() + Duration::from_secs(240);
             while Instant::now() < end {
                 while let Ok(p) = input.try_recv() {
                     inner_packets += 1;
-                    if let Some(inner) = exit::unwrap(&p, &phone.octets()) {
-                        wire.rx.push_back(inner.to_vec());
+                    match exit::unwrap(&p, &phone.octets()) {
+                        Some(inner) => wire.rx.push_back(inner.to_vec()),
+                        None => {
+                            // Log why the filter rejected it: the first bytes tell
+                            // IPIP-and-wrong-address apart from not-IPIP at all.
+                            if inner_packets <= 4 {
+                                let ver = p.first().copied().unwrap_or(0) >> 4;
+                                let proto = p.get(6).copied().unwrap_or(0);
+                                let emb = if p.len() >= 24 { &p[8..24] } else { &p[..] };
+                                println!(
+                                    "UNWRAP_REJECT n={} len={} ipver={} proto={} emb={:02x?} want={:02x?}",
+                                    inner_packets,
+                                    p.len(),
+                                    ver,
+                                    proto,
+                                    emb,
+                                    &phone.octets()[..]
+                                );
+                            }
+                        }
                     }
                 }
                 iface.poll(
@@ -194,10 +213,21 @@ fn main() {
                         first = Some(start.elapsed());
                     }
                 }
+                // Every IPIP packet the stack emits must be wrapped and sent. Without
+                // this the harness never sends an inner packet, so the exit has nothing
+                // to forward and the only traffic seen is ICMPv6 keepalive (proto 58),
+                // which exit::unwrap correctly rejects.
                 while let Some(p) = wire.tx.pop_front() {
-                    out.send(exit::wrap(&p, &ours, &phone.octets()))
-                        .await
-                        .unwrap();
+                    let wrapped = exit::wrap(&p, &ours, &phone.octets());
+                    if inner_sent < 3 {
+                        println!(
+                            "SEND inner={} wrapped_len={}",
+                            inner_sent + 1,
+                            wrapped.len()
+                        );
+                    }
+                    inner_sent += 1;
+                    out.send(wrapped).await.unwrap();
                 }
                 if got.len() >= nonce.len() {
                     break;
@@ -207,10 +237,11 @@ fn main() {
             // inner_packets>0 proves a session existed at some point in the window,
             // even if it is gone by the time the counters are read at the end.
             println!(
-                "FIRST_BYTES={:?} BYTES={} INNER_PACKETS={}",
+                "FIRST_BYTES={:?} BYTES={} INNER_PACKETS={} SENT={}",
                 first.map(|d| d.as_secs_f64()),
                 got.len(),
-                inner_packets
+                inner_packets,
+                inner_sent
             );
             let _ = stop.send(());
             got
