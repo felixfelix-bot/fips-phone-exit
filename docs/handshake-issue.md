@@ -59,6 +59,32 @@ exit's input.
   different sources. A capture shows a single source port across a whole run (122 replies
   to one port), so the app is not flapping interfaces. Not the cause.
 
+## Correction: the session does establish, and the exit does forward
+
+Reading the phone's logcat (tag `fips` — the shim routes the Rust logger there, which
+this investigation missed for several rounds) shows the session succeeding:
+
+```
+INFO handshake: Peer promoted to active peer=npub1vgwm...wr3y
+INFO session:   Session established (responder, XK) src=npub1vgwm...wr3y
+```
+
+and the phone's own counters confirm real forwarding:
+
+```
+peers=3 sess=0 recv=91 deliv=91 orig=47 noroute=0 decerr=0
+```
+
+91 packets received, 91 delivered. So the earlier report of "OpeningFailed, never
+establishes" describes only the runs where it fails — and the failures are not universal.
+`Session established (responder, XK)` means this side is the XK *responder*: the phone
+answers the harness. The rate-limiter hypothesis above is therefore not the general case
+and should be treated as unconfirmed.
+
+What still fails in these runs is the **return** path: the harness sends 10 inner
+packets, the phone forwards 91, and the harness receives `INNER_PACKETS=9, BYTES=0`. The
+exit is delivering to its own destination view, and nothing arrives back at the test.
+
 ## What has not been determined
 
 Why the phone does not answer a session initiated *towards* it from a host peer, when
