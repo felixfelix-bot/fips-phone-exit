@@ -81,6 +81,34 @@ Two observations that may be relevant, neither proven:
 - fips logs nothing below `info` unless a subscriber is initialised; the harness was
   discarding every handshake decision until one was added.
 
+## The most likely mechanism, from reading the code
+
+`handle_session_setup` on the receiving side has several silent early returns, and every
+one of them logs at `debug` — which the app does not surface by default. The one that
+fits the observed pattern is the per-link-peer rate limiter:
+
+```rust
+if !self.setup_rate_limiter.try_admit(link_peer, class, self.setup_now()) {
+    debug!(... "Session setup rate limited" ...);
+    return;                    // no reply, no error to the sender
+}
+```
+
+A rejected setup sends nothing back, which is exactly what the initiating side reports:
+`Session setup got no answer within the handshake timeout`, then `OpeningFailed`.
+
+This would explain the shape of the intermittency too: a fresh device answers, and a
+device that has absorbed several dial/teardown cycles — each one spending tokens against
+the same link peer — starts having its setups dropped. That matches the observation that
+the first run after an emulator restart succeeds and later runs do not.
+
+It is also consistent with `admit_new_session` and the pending-destination cap, which
+sit immediately above the limiter and share its silent-return shape.
+
+**Not proven.** Confirming it means reading the phone's debug logs during a failing run,
+which requires either a build that surfaces them or a real device with logcat access to
+the Rust logger. Both are listed below.
+
 ## What would settle it
 
 Instrumentation inside the phone's session state machine between "peer promoted" and
