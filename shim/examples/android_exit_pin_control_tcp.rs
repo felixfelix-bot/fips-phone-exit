@@ -79,11 +79,19 @@ fn main() {
     // env-only gate silently vanishes and the window starts before the app is pinned.
     let mut dst_port: u16 = 19284;
     let mut gate: Option<String> = None;
+    let mut public_dst: Option<std::net::Ipv4Addr> = None;
+    let mut harness_nsec: Option<String> = None;
     for arg in argv {
         if let Ok(p) = arg.parse::<u16>() {
             dst_port = p;
         } else if arg.starts_with("npub1") {
             phone_npub = Some(arg);
+        } else if arg.starts_with("nsec1") {
+            harness_nsec = Some(arg);
+        } else if let Ok(ip) = arg.parse::<std::net::Ipv4Addr>() {
+            // An address that is not the emulator host alias sends the probe out to the
+            // real internet, which is what an exit is for.
+            public_dst = Some(ip);
         } else {
             gate = Some(arg);
         }
@@ -93,7 +101,15 @@ fn main() {
     }
     let src_port: u16 = 40127;
 
-    let id = fips::Identity::generate();
+    // Reuse one identity across runs when asked. The phone keeps promoted entries for
+    // peers that have gone away, so a fresh identity each run fills its table with dead
+    // entries and the live node is never admitted.
+    let id = match harness_nsec.or_else(|| std::env::var("PIN_HARNESS_NSEC").ok()) {
+        Some(nsec) if !nsec.is_empty() => fips::Identity::from_secret_key(
+            fips::identity::decode_nsec(&nsec).expect("harness nsec"),
+        ),
+        _ => fips::Identity::generate(),
+    };
     let ours = *id.address().as_bytes();
     let nonce = format!("tcp-pin-{}", id.npub()).into_bytes();
     println!("NODE_NPUB={}", id.npub());
@@ -135,7 +151,12 @@ fn main() {
         .get_mut::<tcp::Socket>(handle)
         .connect(
             iface.context(),
-            (std::net::Ipv4Addr::new(10, 0, 2, 2), dst_port),
+            (
+                // An IPv4 literal argument sends the probe to a real internet address
+                // instead of the emulator host alias, which the phone treats as local.
+                public_dst.unwrap_or(std::net::Ipv4Addr::new(10, 0, 2, 2)),
+                dst_port,
+            ),
             src_port,
         )
         .unwrap();
@@ -149,7 +170,10 @@ fn main() {
         let mut node = fips::Node::new(c).unwrap();
         let (out, input) = node.enable_app_owned_tun();
         node.start().await.unwrap();
-        println!("READY destination=10.0.2.2:{dst_port} source_port={src_port} mode={mode}");
+        println!(
+            "READY destination={}:{dst_port} source_port={src_port} mode={mode}",
+            public_dst.unwrap_or(std::net::Ipv4Addr::new(10, 0, 2, 2))
+        );
         let (stop, wait) = tokio::sync::oneshot::channel::<()>();
         let probe = async {
             // The gate is awaited INSIDE this future, which runs concurrently with
@@ -284,7 +308,16 @@ fn main() {
         assert!(got.is_empty(), "non-pinned peer completed a TCP exchange");
         println!("PASS non-pinned peer gets no TCP forwarding");
     } else {
-        assert_eq!(got, expect, "pinned peer did not complete the TCP roundtrip");
+        if public_dst.is_some() {
+            // A real internet peer answers with its own bytes, not our nonce. What matters
+            // is that a reply traversed the exit at all.
+            assert!(
+                !got.is_empty(),
+                "pinned peer sent the probe but nothing came back through the exit"
+            );
+        } else {
+            assert_eq!(got, expect, "pinned peer did not complete the TCP roundtrip");
+        }
         println!("PASS pinned peer completes a TCP roundtrip");
     }
 }
