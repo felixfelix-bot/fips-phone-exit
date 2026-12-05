@@ -101,6 +101,30 @@ therefore never sees a connection.
 
 That is a defect in the harness's choice of inner destination, not in the exit.
 
+## Three distinct failure shapes, now separable by the phone's own log
+
+With logcat readable, the runs stop looking alike. Observed so far, all with the same
+binary and configuration:
+
+1. **Session establishes and the exit delivers locally.**
+   `Session established (responder, XK)` then `recv=91 deliv=91`. The exit wrote packets
+   to its own TUN; nothing came back to the test. This is the harness's inner destination
+   pointing at `10.0.2.2`, which inside the phone means "local".
+2. **Peer promoted, no session at all.** The phone logs
+   `Peer promoted to active peer=npub1j4mv...0t9n` and never logs a session event — no
+   `Session established`, no `OpeningFailed`. The harness meanwhile retries
+   `Session initiation started` every 60 s and forwards nothing.
+3. **Session initiation times out.** The harness-side trace shows
+   `Session setup got no answer within the handshake timeout` /
+   `why=OpeningFailed`.
+
+Shape 2 is new and is the one that produced the most recent `sess=0 recv=0` readings. It
+is not the same as shape 3: in shape 3 the phone declines; in shape 2 the phone never
+reaches the session layer at all despite promoting the peer.
+
+Any single explanation that covers all three has not been found, and earlier parts of
+this note that treat the failures as one phenomenon should be read with that in mind.
+
 ## What has not been determined
 
 Why the phone does not answer a session initiated *towards* it from a host peer, when
