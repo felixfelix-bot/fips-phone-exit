@@ -62,7 +62,22 @@ fn main() {
     let phone: Ipv6Addr = argv.next().expect("phone IPv6").parse().unwrap();
     let mode = argv.next().unwrap_or_else(|| "positive".into());
     let negative = mode == "negative";
-    let dst_port: u16 = argv.next().unwrap_or_else(|| "19284".into()).parse().unwrap();
+    // Remaining arguments are unordered: a bare number is the destination port, and
+    // anything else is the gate path. Callers pass the gate as an argument because
+    // the isolated runner goes through sudo, which strips the environment, so an
+    // env-only gate silently vanishes and the window starts before the app is pinned.
+    let mut dst_port: u16 = 19284;
+    let mut gate: Option<String> = None;
+    for arg in argv {
+        if let Ok(p) = arg.parse::<u16>() {
+            dst_port = p;
+        } else {
+            gate = Some(arg);
+        }
+    }
+    if gate.is_none() {
+        gate = std::env::var("PIN_GATE").ok();
+    }
     let src_port: u16 = 40127;
 
     let id = fips::Identity::generate();
@@ -115,7 +130,7 @@ fn main() {
         let (out, input) = node.enable_app_owned_tun();
         node.start().await.unwrap();
         println!("READY destination=10.0.2.2:{dst_port} source_port={src_port} mode={mode}");
-        if let Ok(gate) = std::env::var("PIN_GATE") {
+        if let Some(gate) = gate {
             let waited = Instant::now();
             while !std::path::Path::new(&gate).exists() {
                 if waited.elapsed() > Duration::from_secs(600) {

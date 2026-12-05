@@ -14,6 +14,11 @@ fn main() {
     let mut argv = std::env::args().skip(1);
     let phone: Ipv6Addr = argv.next().expect("phone IPv6").parse().unwrap();
     let negative = argv.next().as_deref() == Some("negative");
+    // The gate path arrives as an argument as well as an env var: the isolated runner
+    // goes through sudo, which strips the environment, so an env-only gate silently
+    // disappears and the window starts before the app is pinned.
+    let gate_arg: Option<String> = argv.find(|a| !a.parse::<u16>().is_ok())
+        .or_else(|| std::env::var("PIN_GATE").ok());
     let id = fips::Identity::generate();
     let ours = *id.address().as_bytes();
     let nonce = format!("pin-{}", id.npub()).into_bytes();
@@ -63,7 +68,7 @@ fn main() {
         // Optional gate: the caller writes this file once the app is pinned,
         // enabled, connected and dialled. The measurement window then starts
         // here, so UI automation cannot eat the window that measures forwarding.
-        if let Ok(gate) = std::env::var("PIN_GATE") {
+        if let Some(gate) = gate_arg {
             let waited = Instant::now();
             while !std::path::Path::new(&gate).exists() {
                 if waited.elapsed() > Duration::from_secs(600) {
