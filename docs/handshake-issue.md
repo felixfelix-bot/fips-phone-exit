@@ -105,9 +105,13 @@ the first run after an emulator restart succeeds and later runs do not.
 It is also consistent with `admit_new_session` and the pending-destination cap, which
 sit immediately above the limiter and share its silent-return shape.
 
-**Not proven.** Confirming it means reading the phone's debug logs during a failing run,
-which requires either a build that surfaces them or a real device with logcat access to
-the Rust logger. Both are listed below.
+**Not proven, and the reason is worth recording.** The logs that would confirm or refute
+it are produced: the shim buffers them (`logbuf`) and exposes them through a JNI call
+(`recent_logs(max)`). But that call is reachable only from the app's own Java code — it
+is not on the control socket, and the Diagnostics tab shows sessions and mDNS peers, not
+the Rust log. So neither the control channel nor `adb` can read them from outside the
+app. Confirming this needs either a one-line addition that serves the log buffer over the
+control socket, or a real device where the Rust logger can be attached directly.
 
 ## What would settle it
 
