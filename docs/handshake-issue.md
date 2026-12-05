@@ -81,9 +81,25 @@ establishes" describes only the runs where it fails — and the failures are not
 answers the harness. The rate-limiter hypothesis above is therefore not the general case
 and should be treated as unconfirmed.
 
-What still fails in these runs is the **return** path: the harness sends 10 inner
-packets, the phone forwards 91, and the harness receives `INNER_PACKETS=9, BYTES=0`. The
-exit is delivering to its own destination view, and nothing arrives back at the test.
+What still fails in these runs is the **return** path, and the counters say why if read
+carefully.
+
+`delivered_packets` is incremented by `record_delivered` in the node's *dataplane
+forwarding* path — it counts packets written to the local TUN, not packets forwarded over
+the mesh. So `recv=91 deliv=91` means the phone took 91 inner packets and delivered them
+locally. It does not mean 91 replies went back to the harness.
+
+That matches the harness's view exactly: `INNER_PACKETS=9 BYTES=0`, with only unrelated
+ICMPv6 from a third node. The harness never receives an IPIP packet from the phone in
+these runs.
+
+The likely reason is the inner destination the harness chooses. It addresses its TCP
+connection to `10.0.2.2:19284`, and `10.0.2.2` is the *emulator's* host alias — inside
+the phone that name resolves to the phone's own side of the NAT, so the exit delivers
+locally instead of treating this as a flow to be forwarded out. The endpoint on the host
+therefore never sees a connection.
+
+That is a defect in the harness's choice of inner destination, not in the exit.
 
 ## What has not been determined
 
