@@ -1,0 +1,260 @@
+# Security review context for fips2go
+
+Security review here is done by hand, as part of the PR review in
+`PR-REVIEW.md` (there is no automated scanner in CI any more). This file is
+the context that review needs: where this codebase's trust boundaries
+actually are, so findings can be weighted accordingly, and which deliberate
+design choices are not findings.
+
+## What this is
+
+An Android `VpnService` app embedding the FIPS mesh daemon. A Rust shim
+(`shim/`) runs the node in-process and owns the TUN file descriptor; the Kotlin
+app (`android/`) owns the tunnel, the per-app split tunnel and the UI.
+Everything crosses JNI as JSON strings.
+
+## Untrusted input, in rough order of exposure
+
+1. **Packets from the mesh.** Any authorized node on a ~1000-node public mesh
+   can send arbitrary IPv6 traffic at this device. `shim/src/filter.rs`
+   (stateful inbound firewall), `shim/src/packet.rs` (hand-rolled IPv6/UDP
+   parsing and checksums) and `shim/src/pump.rs` (the mesh/clearnet classifier)
+   all parse it. Parser bugs here are remotely reachable.
+2. **Packets from covered apps** heading out through the TUN, including
+   intercepted DNS to the `fd00::53` sentinel (`shim/src/dns.rs`).
+3. **DNS responses** from configured upstreams, parsed in `shim/src/dns.rs`.
+   (`answer_as_asked` there also parses a reply, but only the in-process
+   responder's on `[::1]`, for a name out of the user's own hosts file.)
+4. **GitHub release metadata and the downloaded APK** in
+   `android/.../Updater.kt`.
+5. **Nostr relay traffic**, handled inside the fips dependency rather than here.
+6. **The Mesh names sync answer** (opt-in, off by default): the upstream
+   node's `/api/hosts` JSON, fetched over the mesh by the in-process TCP client
+   in `shim/src/meshhttp.rs` and parsed in `android/.../HostsSync.kt`. Only the
+   npub the user named can answer from its address, so the source is
+   authentic — but it is still a remote party writing names into this
+   device's `.fips` resolution (a synced name overrides a local one by design,
+   as in fips-ui). The HTTP parsing is bounded (4 MiB body, chunked decoding
+   checked), entries are validated like hand-typed ones and capped at 2000.
+   The reply tap (`Divert`) sits in front of the inbound firewall, but only
+   claims packets matching an open in-process flow's exact (remote address,
+   remote port, local port) — it cannot admit anything to a covered app.
+   The same client can send a POST (`meshHttpRequest`), which nothing in
+   the app calls yet. What goes into a request is this app's own (the
+   method is `GET` or `POST`, a path with a space or a line break is
+   refused, a header with a line break is dropped, the framing headers are
+   the client's), and the answer is parsed as before.
+7. **Packets from an exit node** (only while the user has selected one):
+   IPv4-in-IPv6 (next header 4) from the exit's fips address, unwrapped in
+   `shim/src/exit.rs` and written to the TUN ahead of `filter.rs`. The exit's
+   operator controls everything inside: any inner source, port and flag.
+   `ExitSwitch` therefore keeps its own flow table (the same bounded,
+   idle-expiring `FlowTable` as `filter.rs`, cleared when the exit changes)
+   and delivers only replies to flows a covered app opened through that exit:
+   TCP/UDP by the reversed 4-tuple, ICMP echo replies by identifier, ICMP
+   errors (types 3, 11, 12) only when the header they quote is a packet this
+   phone sent on a recorded flow. Later fragments, IHL < 5 and every other
+   ICMP type are dropped. Only packets the apps send refresh a flow; the
+   exit cannot keep one alive by sending on it. There is no port allowlist
+   and no off switch on this path, and any IPv4-in-IPv6 it does not deliver
+   is dropped, whatever `inbound_filter` says. A reply too large for one
+   mesh packet comes as two fragments of the outer packet, put together in
+   `shim/src/fragment.rs` before any of that is looked at: only fragments
+   of IPv4-in-IPv6 from the selected exit's address are kept (any other is
+   dropped), with only a Fragment header straight after the IPv6 header,
+   1280 bytes put together at the most, eight datagrams at once, five
+   seconds each; fragments that overlap drop their datagram (RFC 5722). A
+   datagram put together is then held to the flow table like any other
+   reply. Also from the exit: the
+   answers of its DNS resolver
+   (`dns.rs` via `meshudp.rs`), which carry every non-`.fips` name while it
+   is selected.
+8. **Anyone in Bluetooth range** (only with Settings → Bluetooth on, off by
+   default, and only while connected): BLE adverts and L2CAP connections,
+   from strangers, with no pairing and no link-layer encryption. The radio
+   is the app's (`FipsBle.kt`); what it hears goes through the JNI exports in
+   `jni_api.rs` (`bleScan`, `bleInbound`, `bleRecv`: a 6-byte address or the
+   call is dropped, lengths clamped, only the bytes read are copied) into
+   fips's own BLE transport, which does the pubkey exchange, the handshake
+   and the framing. A peer that completes them is a link like any other: its
+   traffic for covered apps still meets `filter.rs`. Nothing in the shim or
+   the app parses what arrives on a channel. The app holds at most
+   `BLE_MAX_CONNECTIONS` links; an accepted socket costs two threads until
+   fips drops it.
+9. **Exit adverts from Nostr relays** (only when the user presses Search on
+   the Internet route screen): events fetched in `shim/src/exitfind.rs` from
+   the mesh relays (by default one the app names, which exits publish to)
+   and, while online, the public relays exits publish to, or the user's
+   own alone if they named any. Anyone can publish
+   one. The signature makes the author the exit it names and nothing more;
+   name, note, "open", a country and a paid exit's price are the author's
+   claims. Events are read as a stream, reduced at once to an advert's own
+   tags (the first of each it has once, one more mint and package than the
+   reader takes, each tag to its words and each word to 1024 bytes), and no
+   more than 2000 are read in one search, so a relay cannot decide how much
+   the phone holds. What is kept is read by `fips_exit_proto`, the reader
+   fips-exit's publishers are held to (its vectors are in
+   `shim/src/exitfind_vectors.json`, and the tests check that what is kept
+   is read as the whole event would be): kind, marker, contract version,
+   access word and validity window, a country that is one, a paid exit's
+   terms all there and in bounds; the two text fields reduced to one line
+   with nothing hidden in it (40 / 200 characters). At most 100 are listed,
+   after a country asked for is applied to each exit's newest advert. The
+   app shows them as plain text, and adding one does not select it. A
+   country asked for goes to no relay (none indexes the tag); with one, each
+   relay is asked for up to 2000 adverts instead of 400, still at most
+   2000 read in all. **The local network** is listened to for three
+   seconds of the same search, by mDNS (`mdns-sd`, as fips's own LAN
+   discovery), on the one interface the app names: the Wi-Fi's or
+   Ethernet's the phone is on (`ExitsActivity.lanInterface()`, from
+   `ConnectivityManager`; one with the INTERNET capability first, so not
+   the FIPS Hotspot's local-only second connection while there is
+   another), so neither the VPN's own TUN nor a mobile link, and nothing
+   on mobile data alone; if `mdns-sd` cannot be held to that interface,
+   nothing is listened to. Under a Wi-Fi multicast lock held for the
+   search alone. Anyone on that network can announce `_fips-exit._udp`.
+   From an announcement only its TXT record is read, and from that only
+   `v=1` and the pieces `e0`, `e1`, ... of one event (64 pieces and 8 KiB at
+   most, 500 announcements); the event then goes through `raw_of` as a
+   relay's does (the signature checked, the tags kept as above), and an
+   exit it lists is marked *Announced on this network*. That mark proves
+   nothing of where the exit is: anyone here can announce a copy of any
+   exit's current advert, as anyone can publish one to a relay. fips-exit's
+   vector for the announcement is copied to
+   `shim/src/exitfind_mdns_vector.json`, and the tests read it.
+10. **A paid exit's payment service** (only from the purchase screen,
+   `ShopActivity`): JSON answers over the in-process HTTP client, from the
+   exit's fips address at the port its advert names (5170 otherwise),
+   asked by its name (`<npub>.fips:<port>`); read in `shim/src/shop.rs`.
+   The exit is the untrusted side: it says what an order costs and what is
+   to be paid. Before anything is shown to be paid, `shop.rs` checks as
+   fips-exit's own command line does: the terms' version, the exit's npub
+   in its own terms, the order's price against the price the terms named
+   (or the one written down when it was made), that it waits to be paid
+   and is paid the way that was asked, the amount written in a Lightning
+   invoice (its human part, which its signature covers; the signature is
+   not checked here, the paying wallet checks it), and the form of an
+   address. Whom an invoice or an address pays is the exit's word and
+   cannot be checked. Operator text is tidied to one line with nothing
+   hidden; nothing the exit says names a file (the kept file is named by
+   the npub, an order's name goes into a path only as `o` and 16 hex
+   digits). A pasted token goes to that exit only, read as the text it is,
+   24 KiB at the most. The app holds no money; a package's key, which
+   manages the package, is kept in the app's private files
+   (`files/shop/<npub>.json`) and shown when asked, as fips-exit-pay keeps
+   it on a Linux node.
+
+## Things that would be serious in this codebase
+
+- **Inbound firewall bypass.** `filter.rs` default-denies new inbound flows and
+  permits only replies to outbound-initiated flows, ICMPv6, and an explicit
+  port allowlist. Any path that lets an unsolicited packet reach a covered app
+  re-exposes every listening port on the phone to the whole mesh.
+- **Flow-table abuse.** The 4-tuple table is bounded and idle-expiring; look
+  for unbounded growth, or a remote party being able to forge a state entry.
+  The same applies to the exit's table in `exit.rs`: only outbound packets
+  from covered apps may add to it.
+- **Exit-node leaks.** With an exit selected, nothing a covered app sends may
+  leave through the phone's own connection: IPv4 goes to the exit or nowhere,
+  IPv6 internet traffic is refused, every non-`.fips` DNS query goes to the
+  exit's resolver only (no upstream fallback, no TCP retry upstream), and the
+  public-names resolver is offline and asked about pinned domains only, so it
+  sends no TXT query and asks no relay. A path that sends a packet or a name
+  around the exit is a finding.
+- **Stale Bluetooth channels.** A node restart or a radio restart builds a
+  new fips bridge that numbers channels from 1 again, while the app may still
+  hold sockets from the one before. Every id that crosses to Kotlin carries
+  the bridge's generation (`ble::tag`); anything that lets an old id reach
+  the new bridge would splice one peer's bytes into another peer's channel.
+- **Packet parsing.** Out-of-bounds reads, integer overflow in length or offset
+  arithmetic, extension-header/fragment handling, and checksum logic. Note the
+  design intent that non-TCP/UDP/ICMPv6 next-headers are dropped *unparsed*.
+- **Identity handling.** The node secret (nsec) is sealed by a non-exportable
+  Android Keystore key (`SecureStore.kt`, `IdentityStore.kt`). Flag anything
+  that writes it in plaintext, logs it, puts it in an Intent, or widens where
+  it can be read. The backup/restore feature in `OverviewFragment.kt`
+  deliberately reveals it on screen and to the clipboard — that is intended,
+  but check the clipboard is flagged sensitive and that `deriveIdentity` is
+  never handed an empty string (which means "generate", and would silently mint
+  a new identity while claiming to restore one).
+- **Tunnel leaks.** The node's underlay must never route into its own
+  tunnel. What guarantees that is that the app's own UID is never captured
+  with a default route: outside the tunnel when mesh apps are selected,
+  captured for `fd00::/8` only otherwise (`FipsVpnService.establishTunnel`,
+  and the app picker never offering this app). A change that captures the
+  app with `0.0.0.0/0` or `::/0` is a real finding. `VpnService.protect()`
+  is not the guard: it is applied to the shim's own sockets and the node's
+  UDP listen sockets only (see the deliberate choices below).
+- **The control socket.** The node listens on `files/control.sock` and takes
+  mutating commands (`connect`, `disconnect`) as well as queries. Only the
+  app's private directory keeps other UIDs out. Flag anything that moves it
+  to a shared location, widens the directory's permissions, or lets text
+  from outside the app choose the command sent (the shim sends only
+  `connect`, with an npub and address from the node's own mDNS sightings).
+- **Updater integrity.** `Updater.kt` must verify the downloaded APK against
+  the release `.sha256` before handing it to the package installer, and must
+  not fall back to installing an unverified file.
+- **JNI boundary.** `shim/src/jni_api.rs` must not let a panic unwind across
+  the boundary, and must handle malformed JSON and non-UTF-8 strings.
+
+## Deliberate design choices — not findings
+
+- Most of the node's sockets are not passed to `VpnService.protect()`: its
+  TCP transport, netmon probe, STUN and hole-punch sockets, nostr-sdk's relay
+  websockets and mDNS. The app builds against upstream fips's embedder seams,
+  which hand over the UDP listen sockets only, and protection changes nothing
+  for a UID that is never captured with a default route. One known edge: with
+  no mesh app selected the app is captured for `fd00::/8`, so a fips peer at
+  a ULA LAN address (`fd…`) is inside the tunnel's route. Over TCP it would
+  not connect. Over UDP the listen socket is protected only once the node's
+  `start` has returned, where the fork's hook ran at bind, so a handshake to
+  such a peer sent from inside `start` is lost and the link comes up on fips's
+  retry.
+- The node's control socket is on, in the app's private directory. It is the
+  interface upstream fips offers for sending a running node a command; the
+  app uses it for Diagnostics' manual connect and for nothing else (status
+  is read in process). Binding it, fips sets the process umask to 007 for
+  the length of the `bind` call, at every node start: a file another thread
+  creates in that instant gets group bits the app's own 077 would not give
+  it. The app's files are in its private directory and its group is its
+  own, so nothing is exposed.
+- The FIPS Hotspot socket is moved onto the hotspot network once the node's
+  `start` has returned, not at bind. A peer the node dials from inside
+  `start` through that socket (a static peer address inside the hotspot's
+  subnet; hotspot peers are normally found by mDNS, later) has its first
+  handshake leave on the default network, and links on fips's retry.
+- The inbound firewall's default allowlist is empty and fips needs no inbound
+  TUN ports; that is intentional, not a misconfiguration.
+- `enable_nostr` and the in-app `.fips` resolver are hardcoded on.
+- The nsec is shown in cleartext by the Back up dialog by design.
+- Mesh names (`files/hosts`) are stored in plaintext in the app's private
+  dir: they hold npubs — public keys — and labels, and the shim has to read
+  the file. Only `.fips` queries from covered apps consult it; nothing
+  arriving from the mesh can probe the name space.
+- `android-env.sh` pins `LIBCLANG_PATH` to override a bad machine-wide value;
+  that is a build-environment workaround, not a hardcoded secret.
+- Release signing happens on a workstation, never in CI. There is deliberately
+  no signing key in GitHub secrets.
+- An exit node can read, tamper with and inject into the flows a covered app
+  opens through it, as any VPN server can (the app's own TLS is what protects
+  their content). What it cannot do is open a flow to the phone. Choosing an
+  exit is the user's statement of trust in its operator; the Internet route
+  screen says so.
+- An unreachable exit blocks internet traffic rather than falling back to the
+  phone's connection. That is the point of selecting one.
+- With Bluetooth on, the phone links to any fips node in range
+  (`auto_connect`), as LAN discovery does on a Wi-Fi. That is the feature.
+  It also means anyone in range who runs fips can tell that this phone does,
+  and learn its npub by connecting, so a known npub can be noticed at a
+  place. Android rotates the Bluetooth address; the npub does not rotate.
+  The setting is off by default and its summary says so.
+- The Bluetooth channels are "insecure" L2CAP (no pairing, no BLE
+  encryption) on purpose: strangers must be able to link, and fips encrypts
+  and authenticates above it.
+- A search for exit adverts asks the public relays while online, which
+  tells them this address is looking for an exit, and asks on the local
+  network (mDNS), which tells that network the same. It runs only when the
+  user presses Search, and the screen says so.
+- An advert saying "open" is not verified. Selecting an exit that will not
+  serve this phone blocks its mesh apps' internet (as any unreachable exit
+  does) until the user switches back; nothing is leaked.

@@ -1,0 +1,424 @@
+package org.fips.android
+
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import android.os.Bundle
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.textfield.TextInputLayout
+import org.json.JSONObject
+import java.util.Locale
+import kotlin.concurrent.thread
+import org.fips.android.ConfigStore as CS
+
+/**
+ * Internet route: the mesh apps' internet traffic leaves through the phone's
+ * own connection (the shim's forwarder) or through an exit node over the mesh
+ * (`shim/src/exit.rs`). Mesh traffic is never affected.
+ *
+ * Every edit is stored at once. A live tunnel is nudged ONCE, on leaving the
+ * screen with a changed selection ([FipsVpnService.requestRebind]); the shim
+ * switches the exit in the running node — a config that differs only in
+ * `exit_node` keeps the node — and the service rebuilds the tunnel because
+ * its IPv6 route follows the selection ([FipsVpnService.wantIpv6Route]).
+ */
+class ExitsActivity : AppCompatActivity() {
+
+    /** The exit npub the running node was given (null = the phone). */
+    private var appliedExit: String? = null
+
+    /** The last search's answer ([FipsNative.findExits]), kept across a rotation. */
+    private var foundJson: String? = null
+    @Volatile private var searching = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_exits)
+        findViewById<MaterialToolbar>(R.id.toolbar).setNavigationOnClickListener { finish() }
+        findViewById<MaterialButton>(R.id.exit_wallet).apply {
+            visibility = if (WalletStore.built) View.VISIBLE else View.GONE
+            setOnClickListener { startActivity(WalletActivity.intent(this@ExitsActivity)) }
+        }
+        appliedExit = if (savedInstanceState?.containsKey(STATE_APPLIED) == true) {
+            savedInstanceState.getString(STATE_APPLIED)
+        } else {
+            CS.selectedExit(this)?.npub
+        }
+
+        val ownNpub = ownNpub()
+        findViewById<TextView>(R.id.exit_own_npub).text = ownNpub
+        findViewById<MaterialButton>(R.id.exit_copy_npub).setOnClickListener {
+            Ui.copy(it, "npub", ownNpub, "Public key copied")
+        }
+
+        val name = findViewById<EditText>(R.id.exit_name)
+        val npub = findViewById<EditText>(R.id.exit_npub)
+        val npubLayout = findViewById<TextInputLayout>(R.id.exit_npub_layout)
+        val add = {
+            val error = addExit(name.text.toString(), npub.text.toString(), ownNpub)
+            npubLayout.error = error
+            if (error == null) {
+                name.setText("")
+                npub.setText("")
+            }
+        }
+        findViewById<MaterialButton>(R.id.exit_add).setOnClickListener { add() }
+        npub.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) add()
+            action == EditorInfo.IME_ACTION_DONE
+        }
+        foundJson = savedInstanceState?.getString(STATE_FOUND)
+        findViewById<MaterialButton>(R.id.exit_find).setOnClickListener { search() }
+        findViewById<EditText>(R.id.exit_country).setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEARCH) search()
+            action == EditorInfo.IME_ACTION_SEARCH
+        }
+        render()
+        renderFound()
+    }
+
+    /**
+     * Ask the relays for exit adverts, and listen for exits announced on
+     * this network (`shim/src/exitfind.rs`). Only ever from this button:
+     * the search tells a public relay, and the network, that this phone is
+     * looking for an exit.
+     */
+    private fun search() {
+        if (searching) return
+        val status = findViewById<TextView>(R.id.exit_find_status)
+        // Only exits that say they are in this country. The shim checks it
+        // against the codes that exist; it is never sent to a relay.
+        val countryLayout = findViewById<TextInputLayout>(R.id.exit_country_layout)
+        val country = findViewById<EditText>(R.id.exit_country).text.toString().trim().uppercase(Locale.ROOT)
+        if (country.isNotEmpty() && !country.matches(Regex("[A-Z]{2}"))) {
+            countryLayout.error = "Two letters, e.g. DE"
+            return
+        }
+        countryLayout.error = null
+        if (!FipsNative.isRunning()) {
+            status.text = "Connect to the mesh first: the search runs through the node."
+            status.visibility = View.VISIBLE
+            return
+        }
+        searching = true
+        findViewById<MaterialButton>(R.id.exit_find).isEnabled = false
+        status.text = "Searching…"
+        status.visibility = View.VISIBLE
+        val lan = lanInterface()
+        thread(name = "fips-find-exits") {
+            // Wi-Fi filters multicast out unless a lock asks otherwise: the
+            // answers to the search's mDNS question would not arrive. Held
+            // for the search alone, and only where there is a network to ask
+            // (the VPN's own lock is held only while fips's LAN discovery is
+            // on).
+            val lock = if (lan == null) null else try {
+                applicationContext.getSystemService(WifiManager::class.java)
+                    ?.createMulticastLock("fips-exit-find")
+                    ?.apply { setReferenceCounted(false); acquire() }
+            } catch (e: Exception) {
+                null
+            }
+            val json = try {
+                FipsNative.findExits(SEARCH_MS, country, lan ?: "")
+            } catch (e: Throwable) {
+                JSONObject().put("error", e.toString()).toString()
+            } finally {
+                lock?.takeIf { it.isHeld }?.release()
+            }
+            runOnUiThread {
+                searching = false
+                foundJson = json
+                // A code of two letters that is no country (UK, EU): the shim
+                // knows the assigned ones. Said on the field it was typed in.
+                val refused = try {
+                    JSONObject(json).optString("error").startsWith("not a country")
+                } catch (e: Exception) {
+                    false
+                }
+                if (refused) countryLayout.error = "No country has that code (the UK is GB)"
+                if (!isFinishing && !isDestroyed) {
+                    findViewById<MaterialButton>(R.id.exit_find).isEnabled = true
+                    renderFound()
+                }
+            }
+        }
+    }
+
+    /** Show [foundJson]: the adverts, or why there are none. */
+    private fun renderFound() {
+        val status = findViewById<TextView>(R.id.exit_find_status)
+        val card = findViewById<View>(R.id.exit_found_card)
+        val list = findViewById<LinearLayout>(R.id.exit_found)
+        list.removeAllViews()
+        val found = try {
+            foundJson?.let { JSONObject(it) }
+        } catch (e: Exception) {
+            null
+        }
+        if (found == null) {
+            card.visibility = View.GONE
+            if (!searching) status.visibility = View.GONE
+            return
+        }
+        val exits = found.optJSONArray("exits")
+        val inCountry = found.optString("country").takeIf { it.length == 2 && !found.isNull("country") }
+            ?.let { " in ${countryName(it)}" } ?: ""
+        val meshRelays = found.optInt("mesh_relays")
+        val publicRelays = found.optInt("public_relays")
+        val here = found.optInt("announced_here")
+        val none = exits == null || exits.length() == 0
+        status.visibility = View.VISIBLE
+        status.text = when {
+            found.has("error") -> "Search failed: ${found.optString("error")}"
+            meshRelays + publicRelays == 0 && none ->
+                "No relay to ask, and no exit announced on this network. This phone has no " +
+                    "internet right now and no mesh relay is set: add one under Settings → " +
+                    "Mesh relays for finding exits."
+            none ->
+                "No exit is advertising$inCountry on the ${relayCount(meshRelays, publicRelays)} " +
+                    "asked, or on this network."
+            else -> "${exits!!.length()} found$inCountry" +
+                (if (meshRelays + publicRelays > 0) " on the ${relayCount(meshRelays, publicRelays)} asked" else "") +
+                (if (here > 0) ", $here announced on this network" else "") + "."
+        }
+        if (exits == null || exits.length() == 0) {
+            card.visibility = View.GONE
+            return
+        }
+        card.visibility = View.VISIBLE
+        val ownNpub = ownNpub()
+        for (i in 0 until exits.length()) {
+            val exit = exits.optJSONObject(i) ?: continue
+            val npub = exit.optString("npub")
+            val name = exit.optString("name")
+            val v = layoutInflater.inflate(R.layout.item_found_exit, list, false)
+            v.findViewById<TextView>(R.id.found_title).text =
+                name.ifEmpty { CS.exitLabel(CS.ExitNode("", npub)) }
+            v.findViewById<TextView>(R.id.found_access).text = when (exit.optString("access")) {
+                "open" -> "Says it is open to anyone"
+                "paid" -> "Paid: Buy shows its packages and how to pay for one, or a " +
+                    "package's owner can add this phone's npub to theirs"
+                else -> "Allow-list: its operator has to add this phone's npub"
+            }
+            v.findViewById<TextView>(R.id.found_terms).apply {
+                text = termsLine(exit)
+                visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+            }
+            v.findViewById<TextView>(R.id.found_about).apply {
+                text = exit.optString("about")
+                visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+            }
+            v.findViewById<TextView>(R.id.found_npub).text = npub
+            exit.optJSONObject("terms")?.let { terms ->
+                v.findViewById<MaterialButton>(R.id.found_buy).apply {
+                    visibility = View.VISIBLE
+                    contentDescription = "Buy access at ${name.ifEmpty { npub }}"
+                    setOnClickListener {
+                        startActivity(ShopActivity.intent(this@ExitsActivity, npub, terms.optInt("port", ShopActivity.DEFAULT_PORT), name))
+                    }
+                }
+            }
+            val add = v.findViewById<MaterialButton>(R.id.found_add)
+            val known = CS.exitNodes(this).any { it.npub == npub }
+            add.isEnabled = !known
+            add.text = if (known) "Added" else "Add"
+            add.contentDescription = "Add ${name.ifEmpty { npub }}"
+            add.setOnClickListener {
+                // Adds to the list above; choosing it stays a separate tap.
+                val error = addExit(name, npub, ownNpub)
+                if (error != null) Ui.snack(it, error) else renderFound()
+            }
+            list.addView(v)
+        }
+    }
+
+    /**
+     * Where an exit says it is and, for a paid one, what it says it costs:
+     * the price per GB and the cheapest package. All the operator's word
+     * (`shim/src/exitfind.rs` has checked only that it is well formed); the
+     * exit is asked for its own terms before anything is paid.
+     */
+    private fun termsLine(exit: JSONObject): String {
+        val parts = mutableListOf<String>()
+        // Announced here: which is all that is known, not that the exit is
+        // here (anyone on the network can announce a copy of an advert).
+        if (exit.optBoolean("announced_here")) parts += "Announced on this network"
+        exit.optString("country").takeIf { it.length == 2 && !exit.isNull("country") }?.let {
+            parts += "Says it is in ${countryName(it)}"
+        }
+        val terms = exit.optJSONObject("terms")
+        if (terms != null) {
+            parts += "${sat(terms.optLong("price_msat_per_gb"))} per GB"
+            val packages = terms.optJSONArray("packages")
+            var cheapest: JSONObject? = null
+            for (i in 0 until (packages?.length() ?: 0)) {
+                val p = packages!!.optJSONObject(i) ?: continue
+                if (cheapest == null || p.optLong("sat") < cheapest.optLong("sat")) cheapest = p
+            }
+            cheapest?.let {
+                val days = it.optInt("days")
+                parts += "packages from ${it.optLong("sat")} sat " +
+                    "(${bytes(it.optLong("bytes"))}, $days ${if (days == 1) "day" else "days"})"
+            }
+        }
+        return parts.joinToString(" · ")
+    }
+
+    /** A country's name in this phone's language, with its code. */
+    private fun countryName(code: String): String {
+        val name = Locale("", code).getDisplayCountry(Locale.getDefault())
+        return if (name.isEmpty() || name == code) code else "$name ($code)"
+    }
+
+    /** Millisatoshi as sat, with a fraction only where there is one. */
+    private fun sat(msat: Long): String =
+        "${java.math.BigDecimal.valueOf(msat).movePointLeft(3).stripTrailingZeros().toPlainString()} sat"
+
+    private fun bytes(n: Long) = Ui.bytes(n)
+
+    private fun relayCount(mesh: Int, public: Int): String {
+        val parts = listOfNotNull(
+            mesh.takeIf { it > 0 }?.let { "$it mesh relay${if (it == 1) "" else "s"}" },
+            public.takeIf { it > 0 }?.let { "$it public relay${if (it == 1) "" else "s"}" },
+        )
+        return parts.joinToString(" and ")
+    }
+
+    /**
+     * The interface of the Wi-Fi (or Ethernet) the phone is on, which the
+     * search listens on for exits announced there; null on mobile data
+     * alone, where it asks nobody around it.
+     */
+    private fun lanInterface(): String? {
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return null
+        // The phone's own Wi-Fi before a local-only one: the FIPS Hotspot's
+        // second connection (FipsVpnService's WifiNetworkSpecifier) is Wi-Fi
+        // too, without the INTERNET capability, and the order of allNetworks
+        // is not defined. That one is asked only when it is all there is.
+        var localOnly: String? = null
+        @Suppress("DEPRECATION")
+        for (network in connectivity.allNetworks) {
+            val caps = connectivity.getNetworkCapabilities(network) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            ) {
+                val name = connectivity.getLinkProperties(network)?.interfaceName ?: continue
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return name
+                if (localOnly == null) localOnly = name
+            }
+        }
+        return localOnly
+    }
+
+    private fun ownNpub(): String = try {
+        JSONObject(FipsNative.deriveIdentity(IdentityStore.getOrCreate(this))).optString("npub")
+    } catch (e: Exception) {
+        ""
+    }
+
+    /** Returns the error to show under the npub field, or null when added. */
+    private fun addExit(typedName: String, typedNpub: String, ownNpub: String): String? {
+        if (typedNpub.isBlank()) return "Enter the exit node's npub"
+        val info = JSONObject(FipsNative.resolveNpub(typedNpub.trim()))
+        if (info.has("error")) return "Not an npub"
+        val npub = info.getString("npub")
+        if (npub == ownNpub) return "That is this phone"
+        val current = CS.exitNodes(this)
+        if (current.any { it.npub == npub }) return "Already in the list"
+        if (current.size >= CS.MAX_EXITS) return "At most ${CS.MAX_EXITS} exit nodes"
+        CS.setExitNodes(this, current + CS.ExitNode(typedName.trim(), npub))
+        render()
+        return null
+    }
+
+    private fun render() {
+        val list = findViewById<LinearLayout>(R.id.exit_list)
+        list.removeAllViews()
+        val selected = CS.selectedExit(this)?.npub
+
+        fun row(title: String, detail: String, checked: Boolean, onRemove: (() -> Unit)?, onPick: () -> Unit) {
+            val v = layoutInflater.inflate(R.layout.item_exit, list, false)
+            v.findViewById<TextView>(R.id.exit_title).text = title
+            v.findViewById<TextView>(R.id.exit_detail).text = detail
+            v.findViewById<RadioButton>(R.id.exit_radio).isChecked = checked
+            val remove = v.findViewById<MaterialButton>(R.id.exit_remove)
+            if (onRemove == null) {
+                remove.visibility = View.INVISIBLE
+            } else {
+                remove.contentDescription = "Remove $title"
+                remove.setOnClickListener { onRemove() }
+            }
+            v.setOnClickListener { onPick() }
+            list.addView(v)
+        }
+
+        row("This phone's connection", "Mesh apps go online like any other app", selected == null, null) {
+            CS.selectExit(this, null)
+            render()
+        }
+        for (node in CS.exitNodes(this)) {
+            row(CS.exitLabel(node), node.npub, node.npub == selected, {
+                CS.setExitNodes(this, CS.exitNodes(this).filter { it.npub != node.npub })
+                render()
+            }) {
+                CS.selectExit(this, node.npub)
+                render()
+            }
+        }
+        updateHint()
+        // The selected exit's purchase screen; whether it sells anything,
+        // the exit says there. Its service at the port fips-exit uses unless
+        // told otherwise.
+        val chosen = CS.selectedExit(this)
+        findViewById<MaterialButton>(R.id.exit_shop).apply {
+            visibility = if (chosen == null) View.GONE else View.VISIBLE
+            setOnClickListener {
+                chosen?.let { startActivity(ShopActivity.intent(this@ExitsActivity, it.npub, ShopActivity.DEFAULT_PORT, CS.exitLabel(it))) }
+            }
+        }
+        // An exit removed above can be added again from the list below.
+        if (foundJson != null) renderFound()
+    }
+
+    private fun updateHint() {
+        val changed = CS.selectedExit(this)?.npub != appliedExit
+        findViewById<View>(R.id.exit_apply_hint).visibility =
+            if (FipsVpnService.tunnelActive && changed) View.VISIBLE else View.GONE
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateHint()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_APPLIED, appliedExit)
+        outState.putString(STATE_FOUND, foundJson)
+    }
+
+    /** onPause: still in the foreground, so startService is legal; see RelaysActivity. */
+    override fun onPause() {
+        super.onPause()
+        if (isChangingConfigurations) return
+        val now = CS.selectedExit(this)?.npub
+        if (now == appliedExit) return
+        appliedExit = now
+        FipsVpnService.requestRebind(this)
+    }
+
+    private companion object {
+        const val STATE_APPLIED = "applied_exit"
+        const val STATE_FOUND = "found_exits"
+        const val SEARCH_MS = 8000
+    }
+}
