@@ -54,6 +54,11 @@ exit's input.
 - **Static peer seeding of the phone npub on the harness.** Tried; it made discovery
   worse (`peers` went 1 → 0) and is refuted.
 
+- **Dual interfaces / source-address flapping.** The emulator has `eth0 10.0.2.15` and
+  `wlan0 10.0.2.16`, both routed to `10.0.2.2`, so a peer could in principle learn two
+  different sources. A capture shows a single source port across a whole run (122 replies
+  to one port), so the app is not flapping interfaces. Not the cause.
+
 ## What has not been determined
 
 Why the phone does not answer a session initiated *towards* it from a host peer, when
