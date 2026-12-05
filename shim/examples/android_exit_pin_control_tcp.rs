@@ -200,6 +200,14 @@ fn main() {
             }),
             probe
         );
+        // Report this side's own view: a failure with sessions>0 means the mesh was
+        // established and forwarding broke, while sessions=0 means no session ever
+        // formed and the pin policy was never exercised at all.
+        println!(
+            "HARNESS peers={} sessions={}",
+            node.peer_count(),
+            node.session_count()
+        );
         node.finish_shutdown().await;
         got
     });
