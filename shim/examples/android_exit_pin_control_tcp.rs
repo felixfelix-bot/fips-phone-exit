@@ -58,6 +58,10 @@ impl Device for Wire {
 }
 
 fn main() {
+    // Without a subscriber every fips handshake message is discarded, which is why
+    // a failing promotion left no trace. Debug level, because promotion decisions are
+    // logged below info.
+    fips_android::init_logging(Some("debug"));
     let mut argv = std::env::args().skip(1);
     let phone: Ipv6Addr = argv.next().expect("phone IPv6").parse().unwrap();
     // Optional phone npub: when given, seed it as a static peer. The passing host
@@ -260,6 +264,18 @@ fn main() {
             node.peer_count(),
             node.session_count()
         );
+        // Dump the handshake-relevant lines so a failed promotion explains itself.
+        for line in fips_android::logbuf::recent(4000).lines() {
+            let l = line.to_ascii_lowercase();
+            if l.contains("handshake")
+                || l.contains("promot")
+                || l.contains("reject")
+                || l.contains("session")
+                || l.contains("peer")
+            {
+                println!("TRACE {line}");
+            }
+        }
         node.finish_shutdown().await;
         got
     });
