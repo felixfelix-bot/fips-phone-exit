@@ -226,3 +226,26 @@ That is the cheapest next measurement. It needs no code change and no rebuild.
 Instrumentation inside the phone's session state machine between "peer promoted" and
 "session established", or an equivalent trace on a real device. That is upstream code,
 so this note exists rather than a patch.
+
+## A design constraint that blocks testing over TCP transport
+
+Worth recording because it shapes how this can be tested, and because it is deliberate
+rather than a bug.
+
+The app's `ConfigStore.RETIRED_KEYS` deletes `tcp_bind` on first run, with a comment
+explaining the intent: the app no longer exposes transports in Settings, uses fips's
+built-in defaults, and drops stale keys because "a stale value would otherwise keep taking
+effect with no UI left to change it". `peer_transport` is still a live key, but it only
+selects the transport used to *dial* the configured peer; it does not make the node bind a
+TCP listener. `shim/src/config.rs` sets `config.transports.udp` unconditionally and adds
+TCP only when `tcp_bind` is non-empty, which the app guarantees it never is.
+
+Consequence: an installed demo build speaks UDP only. That matters for measurement because
+an emulator's user-mode NAT sits in the UDP path and can drop traffic the host sends to the
+guest, which makes a host-side test harness look like a broken exit. Running the same leg
+over fips TCP avoids that entirely, since `adb reverse` carries TCP and nothing crosses the
+NAT — but it cannot be done without a build that does not retire `tcp_bind`.
+
+If a TCP-transport option is ever wanted for diagnosis (not for production), the smallest
+change is a debug-only override honoured before `RETIRED_KEYS` runs. Nothing here argues it
+should be exposed to users.
