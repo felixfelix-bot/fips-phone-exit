@@ -81,11 +81,16 @@ fn main() {
     let mut gate: Option<String> = None;
     let mut public_dst: Option<std::net::Ipv4Addr> = None;
     let mut harness_nsec: Option<String> = None;
+    // `sudo -n unshare` in the isolated runner strips the environment, so this must
+    // arrive as an argument (an env-only flag silently disappears).
+    let mut use_tcp = false;
     for arg in argv {
         if let Ok(p) = arg.parse::<u16>() {
             dst_port = p;
         } else if arg.starts_with("npub1") {
             phone_npub = Some(arg);
+        } else if arg.eq_ignore_ascii_case("tcp") {
+            use_tcp = true;
         } else if arg.starts_with("nsec1") {
             harness_nsec = Some(arg);
         } else if let Ok(ip) = arg.parse::<std::net::Ipv4Addr>() {
@@ -116,21 +121,38 @@ fn main() {
 
     let mut c = fips::Config::new();
     c.node.identity.nsec = Some(fips::identity::encode_nsec(&id.keypair().secret_key()));
-    c.transports.udp = fips::config::TransportInstances::Single(fips::config::UdpConfig {
-        // Must match the port the caller dials (the UDP pin control uses 19285);
-        // a mismatch yields no session at all and looks like a pin refusal.
-        bind_addr: Some("127.0.0.1:19285".into()),
-        ..Default::default()
-    });
+    // FIPS_TRANSPORT=tcp puts the mesh itself on TCP so the leg can run over
+    // `adb reverse`, which is TCP-only. The emulator's user-mode NAT drops
+    // host->guest UDP (measured: phone tx=34/rx=34 clean, harness 131 sent/7
+    // received), so a UDP-only test measures slirp, not the exit.
+    let tcp_transport = use_tcp;
+    if tcp_transport {
+        c.transports.tcp = fips::config::TransportInstances::Single(fips::config::TcpConfig {
+            bind_addr: Some("127.0.0.1:19289".into()),
+            ..Default::default()
+        });
+    } else {
+        c.transports.udp = fips::config::TransportInstances::Single(fips::config::UdpConfig {
+            // Must match the port the caller dials (the UDP pin control uses 19285);
+            // a mismatch yields no session at all and looks like a pin refusal.
+            bind_addr: Some("127.0.0.1:19285".into()),
+            ..Default::default()
+        });
+    }
     c.tun.enabled = true;
     c.dns.enabled = false;
     c.node.control.enabled = false;
     if let Some(npub) = phone_npub {
-        c.peers.push(fips::config::PeerConfig::new(
-            npub,
-            "udp",
-            "10.0.2.2:19285".to_string(),
-        ));
+        // In TCP mode the peer is reached through `adb reverse tcp:19289 tcp:19289`,
+        // so the phone dials 127.0.0.1:19289 on its own loopback and adb forwards it
+        // to this harness. Nothing crosses slirp.
+        let (kind, addr) = if tcp_transport {
+            ("tcp", "10.0.2.2:19289".to_string())
+        } else {
+            ("udp", "10.0.2.2:19285".to_string())
+        };
+        c.peers
+            .push(fips::config::PeerConfig::new(npub, kind, addr));
     }
 
     let mut wire = Wire::default();
